@@ -111,6 +111,27 @@ cp examples/plugin_template/target/release/example_plugin.dll plugins/
 | 接收全部原始事件 | `bus.on_any(|ctx, envelope| ..)` 或 `bus.on::<OtherEvent>` |
 | 事件等待 | `bus.wait_for(predicate)` |
 
+## CI 与手动构建
+
+`.github/workflows/` 提供两套工作流：
+
+| 工作流 | 触发方式 | 内容 |
+| --- | --- | --- |
+| `ci.yml` | push 到 `main`、pull request、手动触发 | `cargo fmt --all -- --check` 格式检查；`cargo check --locked --all-targets` 与 `cargo clippy --locked --all-targets -- -D warnings` 代码/bug 检查（Ubuntu、Windows）；`cargo test --locked --all-targets` 与 `cargo test --locked --doc`（Ubuntu、Windows） |
+| `build.yml` | 手动触发（`workflow_dispatch`） | 选择目标 `both` / `windows-x64` / `linux-x64` 与配置 `release` / `debug`；分别构建 `x86_64-pc-windows-msvc` 与 `x86_64-unknown-linux-gnu`，上传制品 `xybot-windows-x64-<profile>` / `xybot-linux-x64-<profile>`（含可执行文件、`config/Bot/xybot.example.toml`、`README.md`） |
+
+手动构建步骤：仓库 **Actions** → **Manual Build** → **Run workflow** → 选择构建目标与配置 → 运行，结束后在对应运行记录的 Artifacts 中下载制品。
+
+本地复现 CI 检查：
+
+```bash
+cargo fmt --all -- --check
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+cargo test --locked --doc
+```
+
 ## 代码约定
 
 - 所有源文件不包含注释（包括文档注释），说明集中在 `docs/` 与 `README.md`

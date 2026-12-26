@@ -1,0 +1,104 @@
+name: Manual Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 构建目标
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - windows-x64
+          - linux-x64
+      profile:
+        description: 构建配置
+        required: true
+        default: release
+        type: choice
+        options:
+          - release
+          - debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-build-${{ github.ref }}-${{ inputs.target }}-${{ inputs.profile }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-x64:
+    name: Build Windows x64
+    if: inputs.target == 'both' || inputs.target == 'windows-x64'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-${{ inputs.profile }}
+      - name: Build
+        shell: bash
+        run: |
+          args=(--locked --target x86_64-pc-windows-msvc)
+          if [ "${{ inputs.profile }}" = "release" ]; then
+            args+=(--release)
+          fi
+          cargo build "${args[@]}"
+      - name: Package
+        shell: bash
+        run: |
+          src="target/x86_64-pc-windows-msvc/${{ inputs.profile }}"
+          out="dist/xybot-windows-x64"
+          mkdir -p "$out/config/Bot"
+          cp "$src/xybot.exe" "$out/xybot.exe"
+          cp config/Bot/xybot.example.toml "$out/config/Bot/xybot.example.toml"
+          cp README.md "$out/README.md"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xybot-windows-x64-${{ inputs.profile }}
+          path: dist/xybot-windows-x64
+          if-no-files-found: error
+
+  linux-x64:
+    name: Build Linux x64
+    if: inputs.target == 'both' || inputs.target == 'linux-x64'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64-${{ inputs.profile }}
+      - name: Build
+        run: |
+          args=(--locked --target x86_64-unknown-linux-gnu)
+          if [ "${{ inputs.profile }}" = "release" ]; then
+            args+=(--release)
+          fi
+          cargo build "${args[@]}"
+      - name: Package
+        run: |
+          src="target/x86_64-unknown-linux-gnu/${{ inputs.profile }}"
+          out="dist/xybot-linux-x64"
+          mkdir -p "$out/config/Bot"
+          cp "$src/xybot" "$out/xybot"
+          chmod +x "$out/xybot"
+          cp config/Bot/xybot.example.toml "$out/config/Bot/xybot.example.toml"
+          cp README.md "$out/README.md"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xybot-linux-x64-${{ inputs.profile }}
+          path: dist/xybot-linux-x64
+          if-no-files-found: error
