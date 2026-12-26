@@ -1,0 +1,557 @@
+use std::any::Any;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::bot::Bot;
+use crate::config::PluginsConfig;
+use crate::error::{Error, Result};
+use crate::event::{EventBus, EventContext};
+
+#[derive(Debug, Clone)]
+pub struct PluginInfo {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub priority: i32,
+}
+
+impl Default for PluginInfo {
+    fn default() -> Self {
+        Self {
+            name: "unnamed".into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            priority: 100,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PluginContext {
+    pub bot: Bot,
+    pub state: Arc<StateMap>,
+    pub settings: Option<toml::Value>,
+    pub config_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl PluginContext {
+    pub fn setting(&self, key: &str) -> Option<&toml::Value> {
+        self.settings.as_ref()?.get(key)
+    }
+
+    pub fn setting_as<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.setting(key)?.clone().try_into().ok()
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn data_file(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+            return Err(Error::other("插件数据文件名必须是不含路径分隔符的单个文件名"));
+        }
+        Ok(self.data_dir.join(name))
+    }
+
+    pub async fn read_data(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.data_file(name)?;
+        match tokio::fs::read(&path).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub async fn write_data(&self, name: &str, bytes: impl AsRef<[u8]>) -> Result<PathBuf> {
+        let path = self.data_file(name)?;
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::write(&path, bytes).await?;
+        Ok(path)
+    }
+
+    pub async fn read_json<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        match self.read_data(name).await? {
+            Some(bytes) => {
+                let value = serde_json::from_slice(&bytes)?;
+                Ok(Some(value))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub async fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<PathBuf> {
+        let text = serde_json::to_string_pretty(value)?;
+        self.write_data(name, text).await
+    }
+}
+
+#[derive(Default)]
+pub struct StateMap {
+    inner: RwLock<HashMap<String, Arc<dyn Any + Send + Sync>>>,
+}
+
+impl StateMap {
+    pub fn set<T: Any + Send + Sync>(&self, key: impl Into<String>, value: T) {
+        self.inner
+            .write()
+            .expect("state map poisoned")
+            .insert(key.into(), Arc::new(value));
+    }
+
+    pub fn get<T: Any + Send + Sync>(&self, key: &str) -> Option<Arc<T>> {
+        let guard = self.inner.read().expect("state map poisoned");
+        guard.get(key).and_then(|value| value.clone().downcast::<T>().ok())
+    }
+
+    pub fn remove(&self, key: &str) -> bool {
+        self.inner
+            .write()
+            .expect("state map poisoned")
+            .remove(key)
+            .is_some()
+    }
+}
+
+#[async_trait]
+pub trait Plugin: Send + Sync {
+    fn info(&self) -> PluginInfo;
+
+    fn default_config(&self) -> Option<toml::Value> {
+        None
+    }
+
+    async fn on_load(&self, _ctx: &PluginContext) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn on_enable(&self, _ctx: &PluginContext) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn on_event(&self, _ctx: &PluginContext, _event: &EventContext) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn on_disable(&self, _ctx: &PluginContext) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn on_unload(&self, _ctx: &PluginContext) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+struct Slot {
+    plugin: Box<dyn Plugin>,
+    info: PluginInfo,
+    settings: Option<toml::Value>,
+    enabled: bool,
+    config_dir: PathBuf,
+    config_path: PathBuf,
+    data_dir: PathBuf,
+}
+
+pub struct PluginManager {
+    bot: Bot,
+    state: Arc<StateMap>,
+    hook_timeout: Duration,
+    config_root: PathBuf,
+    data_root: PathBuf,
+    slots: Vec<Slot>,
+}
+
+impl PluginManager {
+    pub fn new(bot: Bot) -> Self {
+        Self {
+            bot,
+            state: Arc::new(StateMap::default()),
+            hook_timeout: Duration::from_secs(10),
+            config_root: PathBuf::from("config"),
+            data_root: PathBuf::from("data"),
+            slots: Vec::new(),
+        }
+    }
+
+    pub fn with_hook_timeout(mut self, timeout: Duration) -> Self {
+        self.hook_timeout = timeout;
+        self
+    }
+
+    pub fn with_plugin_paths(mut self, config_root: impl Into<PathBuf>, data_root: impl Into<PathBuf>) -> Self {
+        self.config_root = config_root.into();
+        self.data_root = data_root.into();
+        self
+    }
+
+    pub fn state(&self) -> &Arc<StateMap> {
+        &self.state
+    }
+
+    pub fn register(&mut self, plugin: Box<dyn Plugin>) {
+        let info = plugin.info();
+        self.slots.push(Slot {
+            plugin,
+            info,
+            settings: None,
+            enabled: false,
+            config_dir: PathBuf::new(),
+            config_path: PathBuf::new(),
+            data_dir: PathBuf::new(),
+        });
+    }
+
+    fn context_for(&self, slot: &Slot) -> PluginContext {
+        PluginContext {
+            bot: self.bot.clone(),
+            state: self.state.clone(),
+            settings: slot.settings.clone(),
+            config_dir: slot.config_dir.clone(),
+            config_path: slot.config_path.clone(),
+            data_dir: slot.data_dir.clone(),
+        }
+    }
+
+    fn should_enable(cfg: &PluginsConfig, name: &str) -> bool {
+        if cfg.disabled.iter().any(|disabled| disabled == name) {
+            return false;
+        }
+        if cfg.enable_all {
+            true
+        } else {
+            cfg.enabled.iter().any(|enabled| enabled == name)
+        }
+    }
+
+    async fn prepare_storage(
+        &self,
+        index: usize,
+        config_dir: &Path,
+        data_dir: &Path,
+        config_path: &Path,
+    ) -> Result<()> {
+        tokio::fs::create_dir_all(config_dir).await?;
+        tokio::fs::create_dir_all(data_dir).await?;
+        if !config_path.exists() {
+            let text = match self.slots[index].plugin.default_config() {
+                Some(value) => toml::to_string_pretty(&value)
+                    .map_err(|error| Error::Config(format!("插件默认配置序列化失败: {error}")))?,
+                None => String::new(),
+            };
+            tokio::fs::write(config_path, text).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn initialize(&mut self, cfg: &PluginsConfig) {
+        self.slots.sort_by_key(|slot| (slot.info.priority, 0i32));
+
+        for index in 0..self.slots.len() {
+            let name = self.slots[index].info.name.clone();
+            let config_dir = self.config_root.join(&name);
+            let data_dir = self.data_root.join(&name);
+            let config_path = config_dir.join("config.toml");
+
+            if let Err(error) = self.prepare_storage(index, &config_dir, &data_dir, &config_path).await {
+                tracing::error!(%name, %error, "初始化插件配置/数据目录失败");
+                continue;
+            }
+
+            let mut merged = match tokio::fs::read_to_string(&config_path).await {
+                Ok(text) if text.trim().is_empty() => toml::Table::new(),
+                Ok(text) => match toml::from_str::<toml::Table>(&text) {
+                    Ok(table) => table,
+                    Err(error) => {
+                        tracing::error!(%name, path = %config_path.display(), %error, "插件配置文件解析失败");
+                        continue;
+                    }
+                },
+                Err(error) => {
+                    tracing::error!(%name, path = %config_path.display(), %error, "读取插件配置文件失败");
+                    continue;
+                }
+            };
+            if let Some(toml::Value::Table(overrides)) = cfg.settings.get(&name) {
+                for (key, value) in overrides {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
+
+            self.slots[index].settings = Some(toml::Value::Table(merged));
+            self.slots[index].config_dir = config_dir;
+            self.slots[index].config_path = config_path;
+            self.slots[index].data_dir = data_dir;
+
+            if !Self::should_enable(cfg, &name) {
+                tracing::info!(%name, "插件被配置禁用");
+                continue;
+            }
+
+            let ctx = self.context_for(&self.slots[index]);
+            let plugin = &self.slots[index].plugin;
+
+            if let Err(error) = self.run_hook(&name, "on_load", plugin.on_load(&ctx)).await {
+                tracing::error!(%name, %error, "插件 on_load 失败，保持禁用");
+                continue;
+            }
+            if let Err(error) = self.run_hook(&name, "on_enable", plugin.on_enable(&ctx)).await {
+                tracing::error!(%name, %error, "插件 on_enable 失败，保持禁用");
+                continue;
+            }
+            self.slots[index].enabled = true;
+            tracing::info!(
+                %name,
+                version = %self.slots[index].info.version,
+                priority = self.slots[index].info.priority,
+                "插件已启用"
+            );
+        }
+    }
+
+    async fn run_hook<F>(&self, name: &str, hook: &str, future: F) -> anyhow::Result<()>
+    where
+        F: std::future::Future<Output = anyhow::Result<()>>,
+    {
+        match tokio::time::timeout(self.hook_timeout, future).await {
+            Ok(result) => result.map_err(|error| anyhow::anyhow!("插件 {name} 的 {hook} 失败: {error}")),
+            Err(_) => Err(anyhow::anyhow!(
+                "插件 {name} 的 {hook} 超时（{}ms）",
+                self.hook_timeout.as_millis()
+            )),
+        }
+    }
+
+    pub async fn dispatch(&self, event_ctx: &EventContext) {
+        for slot in &self.slots {
+            if !slot.enabled {
+                continue;
+            }
+            let ctx = self.context_for(slot);
+            let name = slot.info.name.clone();
+            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_event(&ctx, event_ctx)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%name, %error, "插件处理事件失败"),
+                Err(_) => tracing::error!(
+                    %name,
+                    timeout_ms = self.hook_timeout.as_millis() as u64,
+                    "插件处理事件超时"
+                ),
+            }
+        }
+    }
+
+    pub fn subscribe(self: &Arc<Self>, bus: &EventBus) {
+        let manager = Arc::clone(self);
+        bus.on_any(move |event_ctx, _envelope| {
+            let manager = Arc::clone(&manager);
+            async move {
+                manager.dispatch(&event_ctx).await;
+                Ok(())
+            }
+        });
+    }
+
+    pub async fn shutdown(&self) {
+        for slot in &self.slots {
+            if !slot.enabled {
+                continue;
+            }
+            let ctx = self.context_for(slot);
+            let name = slot.info.name.clone();
+            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_disable(&ctx)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%name, %error, "插件 on_disable 失败"),
+                Err(_) => tracing::warn!(%name, "插件 on_disable 超时"),
+            }
+        }
+        for slot in &self.slots {
+            let ctx = self.context_for(slot);
+            let name = slot.info.name.clone();
+            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_unload(&ctx)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%name, %error, "插件 on_unload 失败"),
+                Err(_) => tracing::warn!(%name, "插件 on_unload 超时"),
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn enabled_names(&self) -> Vec<String> {
+        self.slots
+            .iter()
+            .filter(|slot| slot.enabled)
+            .map(|slot| slot.info.name.clone())
+            .collect()
+    }
+
+    pub fn is_enabled(&self, name: &str) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.enabled && slot.info.name == name)
+    }
+
+    pub fn plugins(&self) -> Vec<(PluginInfo, bool)> {
+        self.slots
+            .iter()
+            .map(|slot| (slot.info.clone(), slot.enabled))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::api::Api;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DirPlugin {
+        load_called: AtomicBool,
+        seen_count: Arc<std::sync::Mutex<Option<i64>>>,
+    }
+
+    impl DirPlugin {
+        fn new() -> Self {
+            Self {
+                load_called: AtomicBool::new(false),
+                seen_count: Arc::new(std::sync::Mutex::new(None)),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Plugin for DirPlugin {
+        fn info(&self) -> PluginInfo {
+            PluginInfo { name: "dir-test".into(), version: "0.1.0".into(), description: String::new(), priority: 10 }
+        }
+
+        fn default_config(&self) -> Option<toml::Value> {
+            Some(toml::from_str::<toml::Value>("message = \"hello\"\ncount = 3\n").unwrap())
+        }
+
+        async fn on_load(&self, ctx: &PluginContext) -> anyhow::Result<()> {
+            assert!(ctx.config_path().exists());
+            assert!(ctx.data_dir().is_dir());
+            assert_eq!(ctx.setting("message").and_then(|v| v.as_str()), Some("hello"));
+            *self.seen_count.lock().unwrap() = ctx.setting_as::<i64>("count");
+            ctx.write_data("note.txt", "hello").await?;
+            assert_eq!(ctx.read_data("note.txt").await?, Some(b"hello".to_vec()));
+            ctx.write_json("state.json", &serde_json::json!({"ok": true})).await?;
+            let parsed: Option<serde_json::Value> = ctx.read_json("state.json").await?;
+            assert_eq!(parsed.unwrap()["ok"], true);
+            assert!(ctx.data_file("../escape").is_err());
+            assert!(ctx.read_data("missing.txt").await?.is_none());
+            self.load_called.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    async fn test_bot() -> crate::bot::Bot {
+        let mut config = Config::parse(crate::config::DEFAULT_CONFIG).unwrap();
+        config.connection.url = "ws://127.0.0.1:1/".into();
+        config.connection.reconnect.enabled = false;
+        let (api, _events) = Api::bind(config).await.unwrap();
+        crate::bot::Bot::new(api)
+    }
+
+    #[tokio::test]
+    async fn initialize_creates_plugin_config_and_data_directories() {
+        let root = std::env::temp_dir().join(format!("xybot-plugin-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config_root = root.join("config");
+        let data_root = root.join("data");
+
+        let bot = test_bot().await;
+        let mut manager = PluginManager::new(bot)
+            .with_plugin_paths(&config_root, &data_root);
+        let plugin = DirPlugin::new();
+        let seen_count = Arc::clone(&plugin.seen_count);
+        manager.register(Box::new(plugin));
+        let mut cfg = PluginsConfig::default();
+        cfg.settings.insert(
+            "dir-test".into(),
+            toml::from_str::<toml::Value>("count = 9\n").unwrap(),
+        );
+        manager.initialize(&cfg).await;
+
+        assert!(manager.is_enabled("dir-test"), "插件应已启用: {:?}", manager.plugins());
+        assert_eq!(*seen_count.lock().unwrap(), Some(9));
+        assert!(config_root.join("dir-test").join("config.toml").exists());
+        assert!(data_root.join("dir-test").join("note.txt").exists());
+        assert!(data_root.join("dir-test").join("state.json").exists());
+        let text = std::fs::read_to_string(config_root.join("dir-test").join("config.toml")).unwrap();
+        assert!(text.contains("message = \"hello\""));
+        assert!(text.contains("count = 3"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn initialize_keeps_disabled_plugin_folders_but_skips_hooks() {
+        let root = std::env::temp_dir().join(format!("xybot-plugin-disabled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config_root = root.join("config");
+        let data_root = root.join("data");
+        let bot = test_bot().await;
+        let mut manager = PluginManager::new(bot).with_plugin_paths(&config_root, &data_root);
+        let plugin = DirPlugin::new();
+        let seen_count = Arc::clone(&plugin.seen_count);
+        manager.register(Box::new(plugin));
+        let mut cfg = PluginsConfig::default();
+        cfg.disabled.push("dir-test".into());
+        manager.initialize(&cfg).await;
+        assert!(!manager.is_enabled("dir-test"));
+        assert!(seen_count.lock().unwrap().is_none());
+        assert!(config_root.join("dir-test").join("config.toml").exists());
+        assert!(data_root.join("dir-test").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn main_config_settings_override_plugin_config_file() {
+        let root = std::env::temp_dir().join(format!("xybot-plugin-override-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config_root = root.join("config");
+        let data_root = root.join("data");
+        let bot = test_bot().await;
+        let mut manager = PluginManager::new(bot).with_plugin_paths(&config_root, &data_root);
+        let plugin = DirPlugin::new();
+        let seen_count = Arc::clone(&plugin.seen_count);
+        manager.register(Box::new(plugin));
+        let mut cfg = PluginsConfig::default();
+        cfg.settings.insert(
+            "dir-test".into(),
+            toml::from_str::<toml::Value>("count = 9\n").unwrap(),
+        );
+        manager.initialize(&cfg).await;
+        assert!(manager.is_enabled("dir-test"));
+        assert_eq!(*seen_count.lock().unwrap(), Some(9));
+        let text = std::fs::read_to_string(config_root.join("dir-test").join("config.toml")).unwrap();
+        assert!(text.contains("count = 3"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

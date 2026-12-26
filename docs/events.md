@@ -1,303 +1,262 @@
-# 事件文档
+# 事件
 
-## 概述
+[返回 README](../README.md) · [架构](architecture.md) · [消息构造](messaging.md) · [外部插件](plugins.md)
 
-XYQBOT框架采用事件驱动架构，支持多种类型的事件。插件可以通过实现特定的事件处理方法来响应不同的事件。
+## 事件种类 `EventKind`
 
-## 事件分类
+`EventKind` 用于精确过滤与日志；`Event::kind()` 返回当前事件对应的种类。
 
-### 消息事件
+| `EventKind` | 来源 | 说明 |
+| --- | --- | --- |
+| `PrivateMessage` | `post_type=message`, `message_type=private` | 收到的私聊消息 |
+| `GroupMessage` | `post_type=message`, `message_type=group` | 收到的群聊消息 |
+| `PrivateMessageSent` | `post_type=message_sent`, `message_type=private` | 协议端上报的已发送私聊消息 |
+| `GroupMessageSent` | `post_type=message_sent`, `message_type=group` | 协议端上报的已发送群聊消息 |
+| `FriendRequest` | `post_type=request`, `request_type=friend` | 好友请求 |
+| `GroupRequest` | `post_type=request`, `request_type=group` | 加群请求 / 邀请 |
+| `GroupIncrease` | `notice_type=group_increase` | 群成员增加 |
+| `GroupDecrease` | `notice_type=group_decrease` | 群成员减少 |
+| `GroupAdmin` | `notice_type=group_admin` | 群管理员变动 |
+| `GroupUpload` | `notice_type=group_upload` | 群文件上传 |
+| `GroupBan` | `notice_type=group_ban` | 群禁言 / 解除禁言 |
+| `GroupRecall` | `notice_type=group_recall` | 群消息撤回 |
+| `FriendRecall` | `notice_type=friend_recall` | 好友消息撤回 |
+| `FriendAdd` | `notice_type=friend_add` | 好友添加成功 |
+| `Poke` | `notice_type=notify`, `sub_type=poke/group_poke` | 戳一戳 |
+| `LuckyKing` | `notice_type=notify`, `sub_type=lucky_king` | 红包运气王 |
+| `GroupHonor` | `notice_type=notify`, `sub_type=honor` | 群荣誉变更 |
+| `GroupCard` | `notice_type=group_card` | 群名片变更（扩展） |
+| `GroupTitle` | `notice_type=group_title` | 群专属头衔变更（扩展） |
+| `Essence` | `notice_type=essence` | 群精华消息变更（扩展） |
+| `OfflineFile` | `notice_type=offline_file` | 私聊离线文件（扩展） |
+| `BotStatus` | `notice_type=bot_status` | SnowLuma 会话上线 / 下线 |
+| `BotOffline` | `notice_type=bot_offline` | SnowLuma KickNT 下线通知 |
+| `Lifecycle` | `meta_event_type=lifecycle` | 协议端生命周期（connect / enable / disable） |
+| `Heartbeat` | `meta_event_type=heartbeat` | 心跳（默认不进入事件总线，`events.heartbeats = true` 开启） |
+| `Other` | 其它 / 未建模 | 保留完整原始帧 |
 
-#### GroupMessage (群消息事件)
-- **触发条件**: 收到群消息时触发
-- **处理方法**: `async def GroupMessage(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象，提供便捷的方法获取消息相关信息
-  - `event_original`: 原始事件数据
-- **示例**:
+## 事件模型
 
-```python
-async def GroupMessage(self, messageApi, event_original):
-    group_id = await messageApi.Get_Group_GroupID()  # 获取群号
-    user_id = await messageApi.Get_Sender_UserID()   # 获取发送者QQ号
-    message = await messageApi.Get_Message_Message() # 获取消息内容
-    message_id = await messageApi.Get_Message_ID()   # 获取消息ID
-    
-    print(f"群 {group_id} 中用户 {user_id} 发送了消息: {message}")
+### `EventEnvelope`
+
+```rust
+pub struct EventEnvelope {
+    pub event: Event,
+    pub raw: std::sync::Arc<serde_json::Value>,
+}
 ```
 
-#### PrivateMessage (私聊消息事件)
-- **触发条件**: 收到私聊消息时触发
-- **处理方法**: `async def PrivateMessage(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-- **示例**:
+- `EventEnvelope::from_value(raw)`：解析已知事件并保留原始 JSON；未建模事件归入 `Event::Other`
+- `raw`：协议端下发的完整事件帧（不丢失未知字段）
 
-```python
-async def PrivateMessage(self, messageApi, event_original):
-    user_id = await messageApi.Get_Sender_UserID()   # 获取发送者QQ号
-    message = await messageApi.Get_Message_Message() # 获取消息内容
-    message_id = await messageApi.Get_Message_ID()   # 获取消息ID
-    
-    print(f"用户 {user_id} 发送了私聊消息: {message}")
+### `Event` 枚举
+
+载荷均以 `Arc<T>` 共享；`Event::self_id()` 与 `Event::time()` 返回 `Option<i64>`（未知事件可能缺失）。
+
+| 变体 | 载荷类型 | 关键字段 |
+| --- | --- | --- |
+| `PrivateMessage` | `PrivateMessageEvent` | `time`, `self_id`, `message_id: i64`, `message_seq: Option<i64>`, `user_id`, `sub_type`, `message: Message`, `raw_message`, `sender: Sender`, `font: Option<i64>`, `auto_reply: bool` |
+| `GroupMessage` | `GroupMessageEvent` | 同上 + `group_id`, `anonymous: Option<Anonymous>`；方法 `text()`, `segments()`, `is_anonymous()` |
+| `PrivateMessageSent` | `PrivateMessageSentEvent` | 同上 + `auto_reply`, `target_id: Option<i64>` |
+| `GroupMessageSent` | `GroupMessageSentEvent` | 同上 + `group_id`, `anonymous` |
+| `FriendRequest` | `FriendRequestEvent` | `time`, `self_id`, `user_id`, `sub_type: Option<String>`, `comment`, `flag` |
+| `GroupRequest` | `GroupRequestEvent` | `time`, `self_id`, `group_id`, `user_id`, `invited_id: Option<i64>`, `sub_type: GroupRequestType`, `comment`, `flag` |
+| `GroupMemberChange` | `GroupMemberChangeEvent` | `time`, `self_id`, `group_id`, `user_id`, `operator_id: Option<i64>`, `invitor_id: Option<i64>`, `invitor_status: Option<GroupIdentityStatus>`, `change: MemberChange`, `sub_type`, `reason: Option<String>` |
+| `GroupAdminChange` | `GroupAdminChangeEvent` | `time`, `self_id`, `group_id`, `user_id`, `sub_type`, `reason`；`promoted() -> Option<bool>` |
+| `GroupUpload` | `GroupUploadEvent` | `time`, `self_id`, `group_id`, `user_id`, `file: FileInfo`, `sub_type` |
+| `GroupBan` | `GroupBanEvent` | `time`, `self_id`, `group_id`, `user_id: Option<i64>`（全群禁言为 `None`）, `operator_id`, `duration`, `sub_type`, `reason`；`is_ban()`, `is_whole()` |
+| `MessageRecall` | `MessageRecallEvent` | `time`, `self_id`, `group_id: Option<i64>`, `user_id`, `operator_id: Option<i64>`, `message_id: i64`, `scope: RecallScope`, `sub_type`, `reason` |
+| `FriendAdd` | `FriendAddEvent` | `time`, `self_id`, `user_id`, `sub_type` |
+| `Poke` | `PokeEvent` | `time`, `self_id`, `group_id: Option<i64>`, `user_id`, `target_id`, `sub_type`, `action`, `suffix`；`pokes_me()` |
+| `LuckyKing` | `LuckyKingEvent` | `time`, `self_id`, `group_id`, `user_id`（红包发送者）, `target_id`（运气王）, `sub_type` |
+| `GroupHonor` | `GroupHonorEvent` | `time`, `self_id`, `group_id`, `user_id`, `sub_type`, `honor_type: HonorType` |
+| `GroupCard` | `GroupCardEvent` | `time`, `self_id`, `group_id`, `user_id`, `sub_type`, `card_new`, `card_old` |
+| `GroupTitle` | `GroupTitleEvent` | `time`, `self_id`, `group_id`, `user_id`, `sub_type`, `title` |
+| `Essence` | `EssenceEvent` | `time`, `self_id`, `group_id`, `message_id`, `sender_id`, `operator_id`, `sub_type` |
+| `OfflineFile` | `OfflineFileEvent` | `time`, `self_id`, `user_id`, `sub_type`, `file: OfflineFileInfo { name, size, url }` |
+| `BotStatus` | `BotStatusEvent` | `time`, `self_id`, `user_id`, `sub_type: BotStatusSubType::{Online, Offline}` |
+| `BotOffline` | `BotOfflineEvent` | `time`, `self_id`, `user_id: Option<i64>`, `sub_type`, `reason`, `title`, `message` |
+| `Lifecycle` | `LifecycleEvent` | `time`, `self_id`, `sub_type`（connect / enable / disable） |
+| `Heartbeat` | `HeartbeatEvent` | `time`, `self_id`, `interval: Option<i64>`, `status: Option<Value>` |
+| `Other` | `OtherEvent` | `time: Option<i64>`, `self_id: Option<i64>`, `post_type`, `raw: Arc<Value>` |
+
+枚举与辅助类型：
+
+- `GroupRequestType::{Apply, Invite, Unknown(String)}`，`as_str()` 返回 `"add"` / `"invite"` / 原始值
+- `MemberChange::{Joined, Left}`
+- `GroupIdentityStatus::{Known, Unknown}`（SnowLuma 入群邀请人身份状态）
+- `RecallScope::{Group, Friend}`
+- `BotStatusSubType::{Online, Offline}`
+- `EventPayload` trait：每个载荷类型实现 `select(&Event) -> Option<Arc<Self>>`，供 `bus.on::<P>` 使用
+
+## 注册事件处理器
+
+`EventBus` 由 `App` 创建（`app.bus()` 可取得），也可以在装配前通过 `App::builder()` 注册。
+
+### 类型化订阅 `bus.on::<P>`
+
+```rust
+use xybot::event::{GroupMessageEvent, GroupMemberChangeEvent, MemberChange};
+use xybot::message::Message;
+
+bus.on::<GroupMessageEvent, _, _>(|ctx, event| async move {
+    if event.text().trim() == "ping" {
+        ctx.reply(Message::from_text("pong")).await?;
+    }
+    Ok(())
+});
+
+bus.on::<GroupMemberChangeEvent, _, _>(|ctx, event| async move {
+    if event.change == MemberChange::Joined && event.group_id == 123456 {
+        ctx.bot
+            .send_group_message(event.group_id, Message::new().mention(event.user_id).text(" 欢迎！"))
+            .await?;
+    }
+    Ok(())
+});
 ```
 
-### 通知事件
+处理器签名：`Fn(EventContext, Arc<P>) -> Future<Output = crate::Result<()>> + Send + Sync + 'static`。
 
-#### Notice_GroupIncrease (群成员增加事件)
-- **触发条件**: 有新成员加入群聊时触发
-- **处理方法**: `async def Notice_GroupIncrease(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-- **示例**:
+### 按种类订阅 `bus.on_kind`
 
-```python
-async def Notice_GroupIncrease(self, messageApi, event_original):
-    group_id = await messageApi.get_group_id()       # 获取群号
-    user_id = await messageApi.get_sender_id()       # 获取新成员QQ号
-    operator_id = await messageApi.get_operator_id() # 获取操作者QQ号
-    join_type = await messageApi.get_event_sub_type() # 获取加入类型
-    
-    print(f"用户 {user_id} 加入了群 {group_id}，操作者: {operator_id}，类型: {join_type}")
+```rust
+use xybot::event::{Event, EventKind};
+
+bus.on_kind(EventKind::Lifecycle, |_ctx, envelope| async move {
+    if let Event::Lifecycle(lifecycle) = &envelope.event {
+        tracing::info!(self_id = lifecycle.self_id, sub_type = %lifecycle.sub_type, "生命周期事件");
+    }
+    Ok(())
+});
 ```
 
-#### Notice_GroupDecrease (群成员减少事件)
-- **触发条件**: 有成员离开群聊时触发
-- **处理方法**: `async def Notice_GroupDecrease(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-- **示例**:
+### 通配订阅 `bus.on_any`
 
-```python
-async def Notice_GroupDecrease(self, messageApi, event_original):
-    group_id = await messageApi.get_group_id()       # 获取群号
-    user_id = await messageApi.get_sender_id()       # 获取离开成员QQ号
-    operator_id = await messageApi.get_operator_id() # 获取操作者QQ号
-    sub_type = await messageApi.get_event_sub_type() # 获取减少类型
-    
-    print(f"用户 {user_id} 离开了群 {group_id}，操作者: {operator_id}，类型: {sub_type}")
+```rust
+bus.on_any(|ctx, envelope| async move {
+    tracing::debug!(kind = ?envelope.event.kind(), raw = %ctx.raw(), "收到事件");
+    Ok(())
+});
 ```
 
-#### Notice_GroupAdmin (群管理员变动事件)
-- **触发条件**: 群管理员身份发生变化时触发
-- **处理方法**: `async def Notice_GroupAdmin(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
+### 通过 `AppBuilder` 声明式注册
 
-#### Notice_GroupUpload (群文件上传事件)
-- **触发条件**: 有成员上传文件到群聊时触发
-- **处理方法**: `async def Notice_GroupUpload(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
+```rust
+use xybot::app::App;
+use xybot::event::GroupMessageEvent;
+use xybot::message::Message;
 
-#### Notice_GroupBan (群禁言事件)
-- **触发条件**: 群成员被禁言或解除禁言时触发
-- **处理方法**: `async def Notice_GroupBan(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-
-#### Notice_GroupRecall (群消息撤回事件)
-- **触发条件**: 群消息被撤回时触发
-- **处理方法**: `async def Notice_GroupRecall(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-
-#### Notice_FriendRecall (好友消息撤回事件)
-- **触发条件**: 好友消息被撤回时触发
-- **处理方法**: `async def Notice_FriendRecall(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-
-#### Notice_FriendAdd (好友添加事件)
-- **触发条件**: 好友关系建立时触发
-- **处理方法**: `async def Notice_FriendAdd(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-
-#### Notice_Poke (戳一戳事件)
-- **触发条件**: 群内或私聊中发生戳一戳行为时触发
-- **处理方法**: `async def Notice_Poke(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-
-#### Notice_Honor (群荣誉变更事件)
-- **触发条件**: 群荣誉（如龙王、群聊之火等）发生变化时触发
-- **处理方法**: `async def Notice_Honor(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-
-### 请求事件
-
-#### Request_Friend (好友请求事件)
-- **触发条件**: 收到好友添加请求时触发
-- **处理方法**: `async def Request_Friend(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-- **示例**:
-
-```python
-async def Request_Friend(self, messageApi, event_original):
-    user_id = await messageApi.get_sender_id()       # 获取请求者QQ号
-    comment = await messageApi.get_request_comment() # 获取验证信息
-    flag = await messageApi.get_request_flag()       # 获取请求标识
-    
-    print(f"用户 {user_id} 申请添加好友，验证信息: {comment}")
+App::builder()
+    .on::<GroupMessageEvent, _, _>(|ctx, event| async move {
+        if event.text().trim() == "ping" {
+            ctx.reply(Message::from_text("pong")).await?;
+        }
+        Ok(())
+    })
+    .run()
+    .await?;
 ```
 
-#### Request_Group (群请求事件)
-- **触发条件**: 收到加群请求或邀请时触发
-- **处理方法**: `async def Request_Group(self, messageApi, event_original)`
-- **参数**:
-  - `messageApi`: 消息API对象
-  - `event_original`: 原始事件数据
-- **示例**:
+`AppBuilder` 还提供 `.setup(|bus, bot| { ... })` 以便取得总线与 `Bot` 做任意注册。
 
-```python
-async def Request_Group(self, messageApi, event_original):
-    group_id = await messageApi.get_group_id()       # 获取群号
-    user_id = await messageApi.get_sender_id()       # 获取请求者QQ号
-    comment = await messageApi.get_request_comment() # 获取验证信息
-    flag = await messageApi.get_request_flag()       # 获取请求标识
-    sub_type = await messageApi.get_request_type()   # 获取请求类型
-    
-    print(f"用户 {user_id} 申请加入群 {group_id}，验证信息: {comment}，类型: {sub_type}")
+## 中间件
+
+中间件在等待者与所有处理器之前按注册顺序执行；返回 `MiddlewareControl::Stop` 或调用 `ctx.stop_propagation()` 会终止本次事件后续的所有分发（等待者也不会收到）。
+
+```rust
+use xybot::event::MiddlewareControl;
+
+bus.use_middleware(|ctx, envelope| async move {
+    if let Some(group_id) = match &envelope.event {
+        xybot::Event::GroupMessage(message) => Some(message.group_id),
+        _ => None,
+    } {
+        if blacklisted(group_id) {
+            return Ok(MiddlewareControl::Stop);
+        }
+    }
+    Ok(MiddlewareControl::Continue)
+});
 ```
 
-### 生命周期事件
+中间件执行出错时记录错误并终止本次分发。
 
-#### Start (插件启动事件)
-- **触发条件**: 插件启动时触发
-- **处理方法**: `async def Start(self)`
-- **用途**: 插件初始化、资源加载、定时任务启动等
-- **示例**:
+## 命令匹配
 
-```python
-async def Start(self):
-    print("插件启动，初始化资源...")
-    # 启动定时任务
-    # 加载配置文件
-    # 连接数据库等
+```rust
+use xybot::event::CommandOptions;
+
+bus.command("echo", |ctx, matched| async move {
+    ctx.quote(xybot::message::Message::from_text(matched.rest)).await?;
+    Ok(())
+});
+
+bus.command_with(
+    "状态",
+    CommandOptions { prefixes: vec!["!".into()], case_sensitive: true, trim: true },
+    |_ctx, _matched| async move { Ok(()) },
+);
 ```
 
-#### Stop (插件停止事件)
-- **触发条件**: 插件停止时触发
-- **处理方法**: `async def Stop(self)`
-- **用途**: 资源释放、清理工作、保存数据等
-- **示例**:
+`CommandOptions`：
 
-```python
-async def Stop(self):
-    print("插件停止，清理资源...")
-    # 停止定时任务
-    # 断开数据库连接
-    # 保存配置文件等
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `prefixes` | `["/"]` | 允许的前缀列表；空字符串表示无前缀；辅助构造 `no_prefix()`、`with_prefix(prefix)` |
+| `trim` | `true` | 匹配前是否去除原始消息首尾空白 |
+| `case_sensitive` | `false` | 命令名是否区分大小写 |
+
+匹配规则（`match_command(raw, command, options)`）：
+
+1. 默认对 `raw_message` 去首尾空白
+2. 依次尝试每个前缀；去掉前缀并跳过后续空白得到剩余文本 `text`
+3. `text` 以空白分词，首个词为命令名，与 `command` 比较（默认忽略大小写）
+4. 命中的 `CommandMatch { command, text, args, rest, prefix }` 交给处理器；`rest` 为命令名之后的文本（去首尾空白），`args` 为其空白分词
+
+命令只匹配消息事件（`PrivateMessage`、`GroupMessage`、`PrivateMessageSent`、`GroupMessageSent`），使用事件的 `raw_message`。
+
+## 事件等待
+
+`bus.wait_for(predicate)` **调用时立即注册**并返回 `EventWaiter`（实现 `Future`），应在触发动作之前创建：
+
+```rust
+use std::time::Duration;
+
+let waiter = bus.wait_for(|envelope| {
+    matches!(envelope.event.kind(), xybot::EventKind::GroupMessage)
+});
+let _ = bot.send_group_text(123456, "ping").await;
+
+let envelope = waiter.wait_timeout(Duration::from_secs(10)).await?;
 ```
 
-## 事件处理最佳实践
+- 等待者只观察经过中间件后的事件；被中间件停止的事件不会触发等待者
+- 同一个事件可以同时唤醒多个等待者
+- 丢弃 `EventWaiter` 会取消等待；不重放历史事件，也不跨重连保持
+- `wait_timeout` 超时返回 `Error::EventTimeout`
 
-### 1. 异常处理
-```python
-async def GroupMessage(self, messageApi, event_original):
-    try:
-        # 事件处理逻辑
-        group_id = await messageApi.Get_Group_GroupID()
-        message = await messageApi.Get_Message_Message()
+## `EventContext`
 
-        # 处理消息
-        if message == "hello":
-            from utils.Api.Command_Api import Api
-            await Api.send_group_message(group_id, "Hello!")
+处理器与中间件收到的上下文（`Clone`）：
 
-    except Exception as e:
-        print(f"处理群消息时出错: {e}")
-```
+| 方法 | 说明 |
+| --- | --- |
+| `bot() -> &Bot` | Bot 门面 |
+| `envelope() -> &Arc<EventEnvelope>` | 完整事件信封 |
+| `event() -> &Event` | 类型化事件 |
+| `raw() -> &Value` | 原始 JSON 帧 |
+| `reply(message) -> Result<i64>` | 按群聊/私聊自动路由回复；非消息事件返回 `Error::NotMessage("reply")` |
+| `quote(message) -> Result<i64>` | 引用当前消息回复；校验消息 ID（有符号 32 位非零）并拒绝消息体已含 `reply` 段 |
+| `approve() -> Result<()>` | 同意好友请求或加群请求/邀请；非请求事件返回 `Error::NotRequest("approve")` |
+| `reject() -> Result<()>` / `reject_with_reason(reason)` | 拒绝当前请求 |
+| `quick_operation(operation) -> Result<()>` | 调用 `.handle_quick_operation`，`context` 为当前原始事件对象 |
+| `stop_propagation()` / `is_stopped()` | 停止本次事件的后续分发 |
 
-### 2. 异步操作
-```python
-import asyncio
+## 事件泵与并发
 
-async def GroupMessage(self, messageApi, event_original):
-    group_id = await messageApi.Get_Group_GroupID()
-
-    # 使用异步操作
-    await asyncio.sleep(1)  # 避免阻塞其他事件处理
-
-    # 发送消息
-    from utils.Api.Command_Api import Api
-    await Api.send_group_message(group_id, "收到消息")
-```
-
-### 3. 条件过滤
-```python
-async def GroupMessage(self, messageApi, event_original):
-    group_id = await messageApi.Get_Group_GroupID()
-    user_id = await messageApi.Get_Sender_UserID()
-    message = await messageApi.Get_Message_Message()
-
-    # 只处理特定群的消息
-    if group_id != 123456:
-        return
-
-    # 只处理特定用户的消息
-    if user_id != 123456789:
-        return
-
-    # 处理消息
-    if message.startswith("/"):
-        # 处理命令
-        pass
-```
-
-### 4. 数据持久化
-```python
-import json
-
-class Plugin:
-    def __init__(self):
-        self.data_file = "data/plugin_data.json"
-        self.load_data()
-
-    def load_data(self):
-        try:
-            with open(self.data_file, 'r', encoding='utf-8') as f:
-                self.data = json.load(f)
-        except FileNotFoundError:
-            self.data = {}
-
-    def save_data(self):
-        with open(self.data_file, 'w', encoding='utf-8') as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
-
-    async def GroupMessage(self, messageApi, event_original):
-        user_id = await messageApi.Get_Sender_UserID()
-        message = await messageApi.Get_Message_Message()
-
-        # 更新数据
-        if user_id not in self.data:
-            self.data[user_id] = {"count": 0}
-        self.data[user_id]["count"] += 1
-
-        # 保存数据
-        self.save_data()
-```
-
-## 事件处理注意事项
-
-1. 所有事件处理方法都应该是异步的（使用`async def`）
-2. 事件处理过程中发生的异常应该被捕获，否则会影响其他插件
-3. 避免在事件处理中使用同步阻塞操作，这会影响事件处理性能
-4. 对于耗时较长的操作，建议使用`asyncio.create_task`创建后台任务
-5. 事件处理方法的返回值通常会被忽略
-6. 事件处理方法应该尽快完成，避免长时间占用事件循环
+- `EventPump` 从 `transport` 的事件队列读取原始帧，解析为 `EventEnvelope` 后按 `events.max_concurrent` 并发执行 `EventBus::dispatch`
+- 默认丢弃 `Heartbeat` 事件；设置 `events.heartbeats = true` 可让心跳进入总线
+- 单个处理器超过 `events.handler_timeout_ms` 会被取消并记录错误
+- 关停时 `EventPump::shutdown(shutdown_grace_ms)` 停止接收新事件并等待在途处理完成
+- 事件队列满时新事件被丢弃，丢弃数量通过 `api.transport().dropped_events()` 查看
