@@ -7,9 +7,12 @@ use xybot::app::App;
 use xybot::config::{Config, ConnectionMode};
 
 #[derive(Parser)]
-#[command(name = "xybot", version, about = "现代异步 OneBot v11 机器人框架（单 WebSocket）")]
+#[command(
+    name = "xybot",
+    version,
+    about = "现代异步 OneBot v11 机器人框架（单 WebSocket）"
+)]
 struct Cli {
-
     #[arg(long, short, global = true)]
     config: Option<PathBuf>,
 
@@ -19,9 +22,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-
     Init {
-
         #[arg(long)]
         template: bool,
     },
@@ -69,7 +70,10 @@ async fn main() -> Result<()> {
                 }
             }
             println!("出站消息格式: {:?}", config.connection.message_format);
-            println!("API 超时: {}ms  并发上限: {}", config.api.timeout_ms, config.api.max_concurrent);
+            println!(
+                "API 超时: {}ms  并发上限: {}",
+                config.api.timeout_ms, config.api.max_concurrent
+            );
             Ok(())
         }
         None => {

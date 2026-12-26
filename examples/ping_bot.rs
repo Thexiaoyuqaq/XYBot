@@ -11,12 +11,10 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         })
-
         .command("quote", |ctx, matched| async move {
             ctx.quote(Message::from_text(matched.rest)).await?;
             Ok(())
         })
-
         .middleware(|_ctx, envelope| async move {
             tracing::debug!(kind = ?envelope.event.kind(), "收到事件");
             Ok(MiddlewareControl::Continue)

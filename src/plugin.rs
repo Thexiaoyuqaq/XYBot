@@ -65,7 +65,9 @@ impl PluginContext {
 
     pub fn data_file(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
-            return Err(Error::other("插件数据文件名必须是不含路径分隔符的单个文件名"));
+            return Err(Error::other(
+                "插件数据文件名必须是不含路径分隔符的单个文件名",
+            ));
         }
         Ok(self.data_dir.join(name))
     }
@@ -119,7 +121,9 @@ impl StateMap {
 
     pub fn get<T: Any + Send + Sync>(&self, key: &str) -> Option<Arc<T>> {
         let guard = self.inner.read().expect("state map poisoned");
-        guard.get(key).and_then(|value| value.clone().downcast::<T>().ok())
+        guard
+            .get(key)
+            .and_then(|value| value.clone().downcast::<T>().ok())
     }
 
     pub fn remove(&self, key: &str) -> bool {
@@ -196,7 +200,11 @@ impl PluginManager {
         self
     }
 
-    pub fn with_plugin_paths(mut self, config_root: impl Into<PathBuf>, data_root: impl Into<PathBuf>) -> Self {
+    pub fn with_plugin_paths(
+        mut self,
+        config_root: impl Into<PathBuf>,
+        data_root: impl Into<PathBuf>,
+    ) -> Self {
         self.config_root = config_root.into();
         self.data_root = data_root.into();
         self
@@ -270,7 +278,10 @@ impl PluginManager {
             let data_dir = self.data_root.join(&name);
             let config_path = config_dir.join("config.toml");
 
-            if let Err(error) = self.prepare_storage(index, &config_dir, &data_dir, &config_path).await {
+            if let Err(error) = self
+                .prepare_storage(index, &config_dir, &data_dir, &config_path)
+                .await
+            {
                 tracing::error!(%name, %error, "初始化插件配置/数据目录失败");
                 continue;
             }
@@ -312,7 +323,10 @@ impl PluginManager {
                 tracing::error!(%name, %error, "插件 on_load 失败，保持禁用");
                 continue;
             }
-            if let Err(error) = self.run_hook(&name, "on_enable", plugin.on_enable(&ctx)).await {
+            if let Err(error) = self
+                .run_hook(&name, "on_enable", plugin.on_enable(&ctx))
+                .await
+            {
                 tracing::error!(%name, %error, "插件 on_enable 失败，保持禁用");
                 continue;
             }
@@ -331,7 +345,9 @@ impl PluginManager {
         F: std::future::Future<Output = anyhow::Result<()>>,
     {
         match tokio::time::timeout(self.hook_timeout, future).await {
-            Ok(result) => result.map_err(|error| anyhow::anyhow!("插件 {name} 的 {hook} 失败: {error}")),
+            Ok(result) => {
+                result.map_err(|error| anyhow::anyhow!("插件 {name} 的 {hook} 失败: {error}"))
+            }
             Err(_) => Err(anyhow::anyhow!(
                 "插件 {name} 的 {hook} 超时（{}ms）",
                 self.hook_timeout.as_millis()
@@ -346,7 +362,9 @@ impl PluginManager {
             }
             let ctx = self.context_for(slot);
             let name = slot.info.name.clone();
-            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_event(&ctx, event_ctx)).await {
+            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_event(&ctx, event_ctx))
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::error!(%name, %error, "插件处理事件失败"),
                 Err(_) => tracing::error!(
@@ -426,8 +444,8 @@ impl PluginManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
     use crate::api::Api;
+    use crate::config::Config;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct DirPlugin {
@@ -447,7 +465,12 @@ mod tests {
     #[async_trait]
     impl Plugin for DirPlugin {
         fn info(&self) -> PluginInfo {
-            PluginInfo { name: "dir-test".into(), version: "0.1.0".into(), description: String::new(), priority: 10 }
+            PluginInfo {
+                name: "dir-test".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                priority: 10,
+            }
         }
 
         fn default_config(&self) -> Option<toml::Value> {
@@ -457,11 +480,15 @@ mod tests {
         async fn on_load(&self, ctx: &PluginContext) -> anyhow::Result<()> {
             assert!(ctx.config_path().exists());
             assert!(ctx.data_dir().is_dir());
-            assert_eq!(ctx.setting("message").and_then(|v| v.as_str()), Some("hello"));
+            assert_eq!(
+                ctx.setting("message").and_then(|v| v.as_str()),
+                Some("hello")
+            );
             *self.seen_count.lock().unwrap() = ctx.setting_as::<i64>("count");
             ctx.write_data("note.txt", "hello").await?;
             assert_eq!(ctx.read_data("note.txt").await?, Some(b"hello".to_vec()));
-            ctx.write_json("state.json", &serde_json::json!({"ok": true})).await?;
+            ctx.write_json("state.json", &serde_json::json!({"ok": true}))
+                .await?;
             let parsed: Option<serde_json::Value> = ctx.read_json("state.json").await?;
             assert_eq!(parsed.unwrap()["ok"], true);
             assert!(ctx.data_file("../escape").is_err());
@@ -487,8 +514,7 @@ mod tests {
         let data_root = root.join("data");
 
         let bot = test_bot().await;
-        let mut manager = PluginManager::new(bot)
-            .with_plugin_paths(&config_root, &data_root);
+        let mut manager = PluginManager::new(bot).with_plugin_paths(&config_root, &data_root);
         let plugin = DirPlugin::new();
         let seen_count = Arc::clone(&plugin.seen_count);
         manager.register(Box::new(plugin));
@@ -499,12 +525,17 @@ mod tests {
         );
         manager.initialize(&cfg).await;
 
-        assert!(manager.is_enabled("dir-test"), "插件应已启用: {:?}", manager.plugins());
+        assert!(
+            manager.is_enabled("dir-test"),
+            "插件应已启用: {:?}",
+            manager.plugins()
+        );
         assert_eq!(*seen_count.lock().unwrap(), Some(9));
         assert!(config_root.join("dir-test").join("config.toml").exists());
         assert!(data_root.join("dir-test").join("note.txt").exists());
         assert!(data_root.join("dir-test").join("state.json").exists());
-        let text = std::fs::read_to_string(config_root.join("dir-test").join("config.toml")).unwrap();
+        let text =
+            std::fs::read_to_string(config_root.join("dir-test").join("config.toml")).unwrap();
         assert!(text.contains("message = \"hello\""));
         assert!(text.contains("count = 3"));
         let _ = std::fs::remove_dir_all(&root);
@@ -512,7 +543,8 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_keeps_disabled_plugin_folders_but_skips_hooks() {
-        let root = std::env::temp_dir().join(format!("xybot-plugin-disabled-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("xybot-plugin-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let config_root = root.join("config");
         let data_root = root.join("data");
@@ -533,7 +565,8 @@ mod tests {
 
     #[tokio::test]
     async fn main_config_settings_override_plugin_config_file() {
-        let root = std::env::temp_dir().join(format!("xybot-plugin-override-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("xybot-plugin-override-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let config_root = root.join("config");
         let data_root = root.join("data");
@@ -550,7 +583,8 @@ mod tests {
         manager.initialize(&cfg).await;
         assert!(manager.is_enabled("dir-test"));
         assert_eq!(*seen_count.lock().unwrap(), Some(9));
-        let text = std::fs::read_to_string(config_root.join("dir-test").join("config.toml")).unwrap();
+        let text =
+            std::fs::read_to_string(config_root.join("dir-test").join("config.toml")).unwrap();
         assert!(text.contains("count = 3"));
         let _ = std::fs::remove_dir_all(&root);
     }

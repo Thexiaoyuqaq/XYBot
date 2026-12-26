@@ -1,20 +1,19 @@
-use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 
-use crate::message::{Message, MessageFormat};
 use crate::Result;
+use crate::message::{Message, MessageFormat};
 
 use super::message::ForwardMessage;
 use super::model::{
     Anonymous, CapabilityInfo, CookiesInfo, CredentialsInfo, CsrfTokenInfo, DownloadedFile,
     FileInfoLike, FileUploadInfo, FileUrl, ForwardMessageInfo, ForwardMessageOut, FriendInfo,
-    GroupFileSystemInfo, GroupFiles, GroupHonorInfo, GroupInfo, GroupMemberInfo, GroupSystemMessage,
-    LoginInfo, MessageHistory, MessageIdOut, MessageInfo, RawData, StatusInfo, StrangerInfo,
-    VersionInfo,
+    GroupFileSystemInfo, GroupFiles, GroupHonorInfo, GroupInfo, GroupMemberInfo,
+    GroupSystemMessage, LoginInfo, MessageHistory, MessageIdOut, MessageInfo, RawData, StatusInfo,
+    StrangerInfo, VersionInfo,
 };
 use super::response::ApiResponse;
-
 
 pub trait ApiAction {
     const NAME: &'static str;
@@ -22,17 +21,14 @@ pub trait ApiAction {
 
     fn params(&self) -> Result<Value>;
 
-
     fn decode(response: ApiResponse) -> Result<Self::Output> {
         response.data_as()
     }
-
 
     fn to_action(&self) -> Result<Action> {
         Ok(Action::new(Self::NAME, self.params()?))
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub struct Action {
@@ -50,11 +46,9 @@ impl Action {
         }
     }
 
-
     pub fn to_json(&self) -> Value {
         json!({"action": self.action, "params": self.params, "echo": self.echo})
     }
-
 
     pub fn custom(action: impl Into<String>, params: Value) -> Self {
         Self::new(action, params)
@@ -62,12 +56,13 @@ impl Action {
 }
 
 fn decode_empty(response: ApiResponse) -> Result<()> {
-
     response.into_data().map(|_| ())
 }
 
 fn decode_upload(response: ApiResponse) -> Result<FileUploadInfo> {
-    response.data_as::<Option<FileUploadInfo>>().map(Option::unwrap_or_default)
+    response
+        .data_as::<Option<FileUploadInfo>>()
+        .map(Option::unwrap_or_default)
 }
 
 macro_rules! api_action {
@@ -101,24 +96,28 @@ macro_rules! api_action {
     };
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MessageTarget {
     Group(i64),
     Private(i64),
 }
 
-
 #[derive(Debug, Clone)]
 pub enum MessagePayload {
-    Built { message: Message, format: MessageFormat },
+    Built {
+        message: Message,
+        format: MessageFormat,
+    },
 
     LiteralText(String),
 }
 
 impl MessagePayload {
     pub fn new(message: impl Into<Message>, format: MessageFormat) -> Self {
-        Self::Built { message: message.into(), format }
+        Self::Built {
+            message: message.into(),
+            format,
+        }
     }
 
     fn encode(&self) -> Result<(Value, bool)> {
@@ -128,7 +127,6 @@ impl MessagePayload {
         }
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub struct SendPrivateMsg {
@@ -146,7 +144,6 @@ impl ApiAction for SendPrivateMsg {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub struct SendGroupMsg {
     pub group_id: i64,
@@ -162,7 +159,6 @@ impl ApiAction for SendGroupMsg {
         Ok(json!({ "group_id": self.group_id, "message": message, "auto_escape": auto_escape }))
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub struct SendMsg {
@@ -215,7 +211,6 @@ api_action!(
 
     SetGroupBan("set_group_ban") -> () { group_id: i64, user_id: i64, duration: i64 }
 );
-
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -271,7 +266,6 @@ api_action!(
         duration: Option<i64>,
     }
 );
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -343,7 +337,6 @@ api_action!(
     }
 );
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupHonorType {
@@ -382,7 +375,6 @@ api_action!(
     }
 );
 
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum MediaFile {
@@ -396,7 +388,9 @@ impl MediaFile {
     }
 
     pub fn id(file_id: impl Into<String>) -> Self {
-        Self::FileId { file_id: file_id.into() }
+        Self::FileId {
+            file_id: file_id.into(),
+        }
     }
 }
 
@@ -441,7 +435,6 @@ api_action!(
     CleanCache("clean_cache") -> () {}
 );
 
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ForwardPreview {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -459,11 +452,13 @@ pub struct ForwardPreviewLine {
     pub text: String,
 }
 
-
 struct SnowLumaForward<'a>(&'a ForwardMessage);
 
 impl Serialize for SnowLumaForward<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         self.0.to_snowluma_json().serialize(serializer)
     }
 }
@@ -590,7 +585,6 @@ api_action!(
     DeleteGroupFileFolder("delete_group_file_folder") -> () { group_id: i64, folder_id: String }
 );
 
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HistoryOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -675,14 +669,12 @@ api_action!(
     ReloadEventFilter("reload_event_filter") -> () {}
 );
 
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum DownloadSource {
     Url { url: String },
     Base64 { base64: String },
 }
-
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -727,7 +719,6 @@ api_action!(
     }
 );
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "message_type", rename_all = "lowercase")]
 pub enum ForwardTarget {
@@ -754,7 +745,6 @@ api_action!(
     }
 );
 
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GroupFolderSelector {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -771,7 +761,6 @@ api_action!(
         folder: GroupFolderSelector,
     }
 );
-
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenameFolderName {
@@ -791,7 +780,6 @@ api_action!(
     }
 );
 
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DeleteFriendOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -806,7 +794,6 @@ api_action!(
         options: DeleteFriendOptions,
     }
 );
-
 
 macro_rules! raw_actions {
     ($($method:ident : $typed:ident ($($field:ident : $kind:ident),*);)+) => {
@@ -875,7 +862,11 @@ raw_actions! {
 }
 
 impl Action {
-    pub fn set_friend_add_request(flag: impl Into<String>, approve: bool, remark: Option<String>) -> Self {
+    pub fn set_friend_add_request(
+        flag: impl Into<String>,
+        approve: bool,
+        remark: Option<String>,
+    ) -> Self {
         let mut params = json!({ "flag": Into::<String>::into(flag), "approve": approve });
         if let Some(remark) = remark {
             params["remark"] = json!(remark);
@@ -883,7 +874,12 @@ impl Action {
         Self::new(SetFriendAddRequest::NAME, params)
     }
 
-    pub fn set_group_add_request(flag: impl Into<String>, sub_type: impl Into<String>, approve: bool, reason: Option<String>) -> Self {
+    pub fn set_group_add_request(
+        flag: impl Into<String>,
+        sub_type: impl Into<String>,
+        approve: bool,
+        reason: Option<String>,
+    ) -> Self {
         let mut params = json!({
             "flag": Into::<String>::into(flag),
             "sub_type": Into::<String>::into(sub_type),
@@ -919,153 +915,560 @@ mod tests {
     #[test]
     fn ids_and_forward_resource_names_are_exact() {
         let id = -9_007_199_254_740_993_i64;
-        assert_eq!(DeleteMsg { message_id: id }.params().unwrap(), json!({"message_id": id}));
-        assert_eq!(GetMsg { message_id: id }.params().unwrap(), json!({"message_id": id}));
-        assert_eq!(GetForwardMsg { id: "opaque:/res=1".into() }.params().unwrap(), json!({"id": "opaque:/res=1"}));
-        assert_eq!(GetForwardMsgByMessageId { message_id: id }.params().unwrap(), json!({"message_id": id}));
-        assert_eq!(Action::get_forward_msg("opaque:/res=1").params, json!({"id": "opaque:/res=1"}));
+        assert_eq!(
+            DeleteMsg { message_id: id }.params().unwrap(),
+            json!({"message_id": id})
+        );
+        assert_eq!(
+            GetMsg { message_id: id }.params().unwrap(),
+            json!({"message_id": id})
+        );
+        assert_eq!(
+            GetForwardMsg {
+                id: "opaque:/res=1".into()
+            }
+            .params()
+            .unwrap(),
+            json!({"id": "opaque:/res=1"})
+        );
+        assert_eq!(
+            GetForwardMsgByMessageId { message_id: id }
+                .params()
+                .unwrap(),
+            json!({"message_id": id})
+        );
+        assert_eq!(
+            Action::get_forward_msg("opaque:/res=1").params,
+            json!({"id": "opaque:/res=1"})
+        );
         assert_eq!(Action::delete_msg(id).params, json!({"message_id": id}));
-        assert_eq!(Action::send_like(-42, 10).params, json!({"user_id": -42, "times": 10}));
+        assert_eq!(
+            Action::send_like(-42, 10).params,
+            json!({"user_id": -42, "times": 10})
+        );
     }
 
     #[test]
     fn audio_and_capability_parameters_follow_the_wire_contract() {
-        assert_eq!(GetRecord { file: MediaFile::file("abc.amr"), out_format: Some("mp3".into()) }.params().unwrap(),
-            json!({"file": "abc.amr", "out_format": "mp3"}));
-        assert_eq!(GetRecord { file: MediaFile::id("cached-1"), out_format: None }.params().unwrap(),
-            json!({"file_id": "cached-1"}));
-        assert_eq!(Action::get_record("mp3", "abc.amr").params, json!({"file": "abc.amr", "out_format": "mp3"}));
-        assert_eq!(GetImage { file: MediaFile::file("abc.png") }.params().unwrap(), json!({"file": "abc.png"}));
+        assert_eq!(
+            GetRecord {
+                file: MediaFile::file("abc.amr"),
+                out_format: Some("mp3".into())
+            }
+            .params()
+            .unwrap(),
+            json!({"file": "abc.amr", "out_format": "mp3"})
+        );
+        assert_eq!(
+            GetRecord {
+                file: MediaFile::id("cached-1"),
+                out_format: None
+            }
+            .params()
+            .unwrap(),
+            json!({"file_id": "cached-1"})
+        );
+        assert_eq!(
+            Action::get_record("mp3", "abc.amr").params,
+            json!({"file": "abc.amr", "out_format": "mp3"})
+        );
+        assert_eq!(
+            GetImage {
+                file: MediaFile::file("abc.png")
+            }
+            .params()
+            .unwrap(),
+            json!({"file": "abc.png"})
+        );
         assert_eq!(GetCookies { domain: None }.params().unwrap(), json!({}));
-        assert_eq!(GetCredentials { domain: Some("qun.qq.com".into()) }.params().unwrap(), json!({"domain": "qun.qq.com"}));
+        assert_eq!(
+            GetCredentials {
+                domain: Some("qun.qq.com".into())
+            }
+            .params()
+            .unwrap(),
+            json!({"domain": "qun.qq.com"})
+        );
         assert_eq!(GetCsrfToken {}.params().unwrap(), json!({}));
         assert_eq!(CanSendRecord {}.params().unwrap(), json!({}));
         assert_eq!(GetStatus {}.params().unwrap(), json!({}));
         assert_eq!(GetVersionInfo {}.params().unwrap(), json!({}));
-        assert_eq!(SetRestart { delay: Some(250) }.params().unwrap(), json!({"delay": 250}));
+        assert_eq!(
+            SetRestart { delay: Some(250) }.params().unwrap(),
+            json!({"delay": 250})
+        );
         assert_eq!(CleanCache {}.params().unwrap(), json!({}));
     }
 
     #[test]
     fn request_bodies_use_v11_names_and_preserve_legacy_rules() {
-        let add = SetGroupAddRequest { flag: "flag".into(), sub_type: Some(GroupRequestType::Invite), approve: true, reason: None };
-        assert_eq!(add.params().unwrap(), json!({"flag": "flag", "sub_type": "invite", "approve": true}));
-        let reject = SetGroupAddRequest { flag: "flag".into(), sub_type: Some(GroupRequestType::Add), approve: false, reason: Some("no".into()) };
-        assert_eq!(reject.params().unwrap(), json!({"flag": "flag", "sub_type": "add", "approve": false, "reason": "no"}));
-        assert_eq!(Action::set_group_add_request("flag", "invite", true, Some("unused".into())).params, add.params().unwrap());
-        let by_type = SetGroupAddRequestByType { flag: "flag".into(), request_type: GroupRequestType::Add, approve: false, reason: None };
-        assert_eq!(by_type.params().unwrap(), json!({"flag": "flag", "type": "add", "approve": false}));
-        assert_eq!(SetFriendAddRequest { flag: "flag".into(), approve: true, remark: None }.params().unwrap(), json!({"flag": "flag", "approve": true}));
-        assert_eq!(SetGroupLeave { group_id: 10, is_dismiss: None }.params().unwrap(), json!({"group_id": 10}));
-        assert_eq!(SetGroupSpecialTitle { group_id: 10, user_id: 20, special_title: "title".into(), duration: None }.params().unwrap(),
-            json!({"group_id": 10, "user_id": 20, "special_title": "title"}));
+        let add = SetGroupAddRequest {
+            flag: "flag".into(),
+            sub_type: Some(GroupRequestType::Invite),
+            approve: true,
+            reason: None,
+        };
+        assert_eq!(
+            add.params().unwrap(),
+            json!({"flag": "flag", "sub_type": "invite", "approve": true})
+        );
+        let reject = SetGroupAddRequest {
+            flag: "flag".into(),
+            sub_type: Some(GroupRequestType::Add),
+            approve: false,
+            reason: Some("no".into()),
+        };
+        assert_eq!(
+            reject.params().unwrap(),
+            json!({"flag": "flag", "sub_type": "add", "approve": false, "reason": "no"})
+        );
+        assert_eq!(
+            Action::set_group_add_request("flag", "invite", true, Some("unused".into())).params,
+            add.params().unwrap()
+        );
+        let by_type = SetGroupAddRequestByType {
+            flag: "flag".into(),
+            request_type: GroupRequestType::Add,
+            approve: false,
+            reason: None,
+        };
+        assert_eq!(
+            by_type.params().unwrap(),
+            json!({"flag": "flag", "type": "add", "approve": false})
+        );
+        assert_eq!(
+            SetFriendAddRequest {
+                flag: "flag".into(),
+                approve: true,
+                remark: None
+            }
+            .params()
+            .unwrap(),
+            json!({"flag": "flag", "approve": true})
+        );
+        assert_eq!(
+            SetGroupLeave {
+                group_id: 10,
+                is_dismiss: None
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10})
+        );
+        assert_eq!(
+            SetGroupSpecialTitle {
+                group_id: 10,
+                user_id: 20,
+                special_title: "title".into(),
+                duration: None
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "user_id": 20, "special_title": "title"})
+        );
     }
 
     #[test]
     fn standard_queries_and_moderation_preserve_fields() {
-        assert_eq!(GetGroupHonorInfo { group_id: 10, honor_type: Some(GroupHonorType::StrongNewbie) }.params().unwrap(),
-            json!({"group_id": 10, "type": "strong_newbie"}));
-        assert_eq!(GetGroupSystemMsg { group_id: Some(10), only_pending: Some(true), count: Some(5) }.params().unwrap(),
-            json!({"group_id": 10, "only_pending": true, "count": 5}));
-        assert_eq!(SetGroupBan { group_id: 10, user_id: 20, duration: 60 }.params().unwrap(),
-            json!({"group_id": 10, "user_id": 20, "duration": 60}));
-        let anonymous = Anonymous { id: 1, name: "nick".into(), flag: "flag".into(), ..Default::default() };
-        assert_eq!(SetGroupAnonymousBan { group_id: 10, target: AnonymousBanTarget::User { anonymous }, duration: 0 }.params().unwrap(),
-            json!({"group_id": 10, "anonymous": {"id": 1, "name": "nick", "flag": "flag"}, "duration": 0}));
-        assert_eq!(SetGroupAnonymousBan { group_id: 10, target: AnonymousBanTarget::Flag { anonymous_flag: "flag".into() }, duration: 60 }.params().unwrap(),
-            json!({"group_id": 10, "anonymous_flag": "flag", "duration": 60}));
-        assert_eq!(SetFriendRemark { user_id: 20, remark: "note".into() }.params().unwrap(), json!({"user_id": 20, "remark": "note"}));
-        assert_eq!(DeleteFriend { user_id: 20, options: DeleteFriendOptions { block: Some(true) } }.params().unwrap(), json!({"user_id": 20, "block": true}));
-        assert_eq!(GroupPoke { group_id: 10, user_id: 20 }.params().unwrap(), json!({"group_id": 10, "user_id": 20}));
-        assert_eq!(FriendPoke { user_id: 20, target_id: None }.params().unwrap(), json!({"user_id": 20}));
-        assert_eq!(GetStrangerInfo { user_id: 20, no_cache: Some(true) }.params().unwrap(), json!({"user_id": 20, "no_cache": true}));
+        assert_eq!(
+            GetGroupHonorInfo {
+                group_id: 10,
+                honor_type: Some(GroupHonorType::StrongNewbie)
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "type": "strong_newbie"})
+        );
+        assert_eq!(
+            GetGroupSystemMsg {
+                group_id: Some(10),
+                only_pending: Some(true),
+                count: Some(5)
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "only_pending": true, "count": 5})
+        );
+        assert_eq!(
+            SetGroupBan {
+                group_id: 10,
+                user_id: 20,
+                duration: 60
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "user_id": 20, "duration": 60})
+        );
+        let anonymous = Anonymous {
+            id: 1,
+            name: "nick".into(),
+            flag: "flag".into(),
+        };
+        assert_eq!(
+            SetGroupAnonymousBan {
+                group_id: 10,
+                target: AnonymousBanTarget::User { anonymous },
+                duration: 0
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "anonymous": {"id": 1, "name": "nick", "flag": "flag"}, "duration": 0})
+        );
+        assert_eq!(
+            SetGroupAnonymousBan {
+                group_id: 10,
+                target: AnonymousBanTarget::Flag {
+                    anonymous_flag: "flag".into()
+                },
+                duration: 60
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "anonymous_flag": "flag", "duration": 60})
+        );
+        assert_eq!(
+            SetFriendRemark {
+                user_id: 20,
+                remark: "note".into()
+            }
+            .params()
+            .unwrap(),
+            json!({"user_id": 20, "remark": "note"})
+        );
+        assert_eq!(
+            DeleteFriend {
+                user_id: 20,
+                options: DeleteFriendOptions { block: Some(true) }
+            }
+            .params()
+            .unwrap(),
+            json!({"user_id": 20, "block": true})
+        );
+        assert_eq!(
+            GroupPoke {
+                group_id: 10,
+                user_id: 20
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "user_id": 20})
+        );
+        assert_eq!(
+            FriendPoke {
+                user_id: 20,
+                target_id: None
+            }
+            .params()
+            .unwrap(),
+            json!({"user_id": 20})
+        );
+        assert_eq!(
+            GetStrangerInfo {
+                user_id: 20,
+                no_cache: Some(true)
+            }
+            .params()
+            .unwrap(),
+            json!({"user_id": 20, "no_cache": true})
+        );
     }
 
     #[test]
     fn files_and_history_keep_opaque_ids_and_exact_parameter_names() {
         let upload = UploadGroupFile {
-            group_id: 10, file: "file:///tmp/a.txt".into(), name: Some("a.txt".into()),
-            folder: Some("/legacy".into()), folder_id: None, upload_file: None,
+            group_id: 10,
+            file: "file:///tmp/a.txt".into(),
+            name: Some("a.txt".into()),
+            folder: Some("/legacy".into()),
+            folder_id: None,
+            upload_file: None,
         };
-        assert_eq!(upload.params().unwrap(), json!({"group_id": 10, "file": "file:///tmp/a.txt", "name": "a.txt", "folder": "/legacy"}));
-        assert_eq!(UploadGroupFile { group_id: 10, file: "file:///tmp/a.txt".into(), name: None, folder: None, folder_id: Some("folder-1".into()), upload_file: Some(false) }.params().unwrap(),
-            json!({"group_id": 10, "file": "file:///tmp/a.txt", "folder_id": "folder-1", "upload_file": false}));
-        assert_eq!(GetGroupFileUrl { group_id: 10, file_id: "file-1".into(), busid: Some(102) }.params().unwrap(),
-            json!({"group_id": 10, "file_id": "file-1", "busid": 102}));
-        assert_eq!(GetPrivateFileUrl { user_id: 20, file_id: "file-1".into(), file_hash: "hash-1".into() }.params().unwrap(),
-            json!({"user_id": 20, "file_id": "file-1", "file_hash": "hash-1"}));
-        assert_eq!(MoveGroupFile { group_id: 10, file_id: "file-1".into(), parent_directory: "/".into(), target_directory: "/a".into() }.params().unwrap(),
-            json!({"group_id": 10, "file_id": "file-1", "parent_directory": "/", "target_directory": "/a"}));
-        assert_eq!(GetGroupFilesByFolder { group_id: 10, folder: GroupFolderSelector { folder_id: Some("/folder".into()), folder: None } }.params().unwrap(), json!({"group_id": 10, "folder_id": "/folder"}));
-        assert_eq!(GetGroupFilesByFolder { group_id: 10, folder: GroupFolderSelector { folder_id: None, folder: Some("/legacy".into()) } }.params().unwrap(), json!({"group_id": 10, "folder": "/legacy"}));
-        assert_eq!(RenameGroupFileFolder { group_id: 10, folder_id: "/folder".into(), rename: RenameFolderName { new_folder_name: Some("/renamed".into()), name: None } }.params().unwrap(),
-            json!({"group_id": 10, "folder_id": "/folder", "new_folder_name": "/renamed"}));
-        assert_eq!(GetGroupShareLink { group_id: 10, need_short_url: Some(true), src_id: None, additional_param: None }.params().unwrap(),
-            json!({"group_id": 10, "need_short_url": true}));
-        assert_eq!(DownloadFile { source: DownloadSource::Url { url: "https://example.invalid/a".into() }, name: None, headers: Some(DownloadHeaders::Text("X-Test: 1".into())) }.params().unwrap(),
-            json!({"url": "https://example.invalid/a", "headers": "X-Test: 1"}));
-        assert_eq!(GetGroupMsgHistory { group_id: 10, history: HistoryOptions { message_id: Some(-42), count: Some(5), reverse_order: Some(false) } }.params().unwrap(),
-            json!({"group_id": 10, "message_id": -42, "count": 5, "reverse_order": false}));
-        assert_eq!(GetFriendMsgHistory { user_id: 20, history: HistoryOptions::default() }.params().unwrap(), json!({"user_id": 20}));
+        assert_eq!(
+            upload.params().unwrap(),
+            json!({"group_id": 10, "file": "file:///tmp/a.txt", "name": "a.txt", "folder": "/legacy"})
+        );
+        assert_eq!(
+            UploadGroupFile {
+                group_id: 10,
+                file: "file:///tmp/a.txt".into(),
+                name: None,
+                folder: None,
+                folder_id: Some("folder-1".into()),
+                upload_file: Some(false)
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "file": "file:///tmp/a.txt", "folder_id": "folder-1", "upload_file": false})
+        );
+        assert_eq!(
+            GetGroupFileUrl {
+                group_id: 10,
+                file_id: "file-1".into(),
+                busid: Some(102)
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "file_id": "file-1", "busid": 102})
+        );
+        assert_eq!(
+            GetPrivateFileUrl {
+                user_id: 20,
+                file_id: "file-1".into(),
+                file_hash: "hash-1".into()
+            }
+            .params()
+            .unwrap(),
+            json!({"user_id": 20, "file_id": "file-1", "file_hash": "hash-1"})
+        );
+        assert_eq!(
+            MoveGroupFile {
+                group_id: 10,
+                file_id: "file-1".into(),
+                parent_directory: "/".into(),
+                target_directory: "/a".into()
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "file_id": "file-1", "parent_directory": "/", "target_directory": "/a"})
+        );
+        assert_eq!(
+            GetGroupFilesByFolder {
+                group_id: 10,
+                folder: GroupFolderSelector {
+                    folder_id: Some("/folder".into()),
+                    folder: None
+                }
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "folder_id": "/folder"})
+        );
+        assert_eq!(
+            GetGroupFilesByFolder {
+                group_id: 10,
+                folder: GroupFolderSelector {
+                    folder_id: None,
+                    folder: Some("/legacy".into())
+                }
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "folder": "/legacy"})
+        );
+        assert_eq!(
+            RenameGroupFileFolder {
+                group_id: 10,
+                folder_id: "/folder".into(),
+                rename: RenameFolderName {
+                    new_folder_name: Some("/renamed".into()),
+                    name: None
+                }
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "folder_id": "/folder", "new_folder_name": "/renamed"})
+        );
+        assert_eq!(
+            GetGroupShareLink {
+                group_id: 10,
+                need_short_url: Some(true),
+                src_id: None,
+                additional_param: None
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "need_short_url": true})
+        );
+        assert_eq!(
+            DownloadFile {
+                source: DownloadSource::Url {
+                    url: "https://example.invalid/a".into()
+                },
+                name: None,
+                headers: Some(DownloadHeaders::Text("X-Test: 1".into()))
+            }
+            .params()
+            .unwrap(),
+            json!({"url": "https://example.invalid/a", "headers": "X-Test: 1"})
+        );
+        assert_eq!(
+            GetGroupMsgHistory {
+                group_id: 10,
+                history: HistoryOptions {
+                    message_id: Some(-42),
+                    count: Some(5),
+                    reverse_order: Some(false)
+                }
+            }
+            .params()
+            .unwrap(),
+            json!({"group_id": 10, "message_id": -42, "count": 5, "reverse_order": false})
+        );
+        assert_eq!(
+            GetFriendMsgHistory {
+                user_id: 20,
+                history: HistoryOptions::default()
+            }
+            .params()
+            .unwrap(),
+            json!({"user_id": 20})
+        );
     }
 
     #[test]
     fn forward_wire_uses_opaque_resource_ids_and_numeric_node_senders() {
         let id = "res:opaque/123?x=1";
         let segment = crate::onebot::message::Segment::forward(id);
-        let forward = ForwardMessage::new().node_ref(-42).node_custom(10001, "Alice", Message::new().text("hello"));
-        let group = SendGroupForwardMsg { group_id: 10, messages: forward.clone(), preview: ForwardPreview::default() };
+        let forward = ForwardMessage::new().node_ref(-42).node_custom(
+            10001,
+            "Alice",
+            Message::new().text("hello"),
+        );
+        let group = SendGroupForwardMsg {
+            group_id: 10,
+            messages: forward.clone(),
+            preview: ForwardPreview::default(),
+        };
         let params = group.params().unwrap();
-        assert_eq!(params, json!({
-            "group_id": 10,
-            "messages": [
-                {"type": "node", "data": {"id": "-42"}},
-                {"type": "node", "data": {"user_id": 10001, "nickname": "Alice", "content": [{"type": "text", "data": {"text": "hello"}}]}}
-            ]
-        }));
+        assert_eq!(
+            params,
+            json!({
+                "group_id": 10,
+                "messages": [
+                    {"type": "node", "data": {"id": "-42"}},
+                    {"type": "node", "data": {"user_id": 10001, "nickname": "Alice", "content": [{"type": "text", "data": {"text": "hello"}}]}}
+                ]
+            })
+        );
         assert_eq!(segment.data["id"], id);
-        let private = SendPrivateForwardMsg { user_id: 20, messages: ForwardMessage::new(), preview: ForwardPreview::default() };
-        assert_eq!(private.params().unwrap(), json!({"user_id": 20, "messages": []}));
-        let upload = UploadForwardMsg { messages: forward.clone(), preview: ForwardPreview::default() };
-        assert_eq!(upload.params().unwrap(), json!({"messages": params["messages"]}));
-        let send = SendForwardMsg { target: ForwardTarget::Group { id: 10 }, messages: forward.clone(), preview: ForwardPreview::default() };
-        assert_eq!(send.params().unwrap(), json!({"message_type": "group", "group_id": 10, "messages": params["messages"]}));
-        let send = SendForwardMsg { target: ForwardTarget::Private { id: 20 }, messages: forward, preview: ForwardPreview::default() };
-        assert_eq!(send.params().unwrap(), json!({"message_type": "private", "user_id": 20, "messages": params["messages"]}));
+        let private = SendPrivateForwardMsg {
+            user_id: 20,
+            messages: ForwardMessage::new(),
+            preview: ForwardPreview::default(),
+        };
+        assert_eq!(
+            private.params().unwrap(),
+            json!({"user_id": 20, "messages": []})
+        );
+        let upload = UploadForwardMsg {
+            messages: forward.clone(),
+            preview: ForwardPreview::default(),
+        };
+        assert_eq!(
+            upload.params().unwrap(),
+            json!({"messages": params["messages"]})
+        );
+        let send = SendForwardMsg {
+            target: ForwardTarget::Group { id: 10 },
+            messages: forward.clone(),
+            preview: ForwardPreview::default(),
+        };
+        assert_eq!(
+            send.params().unwrap(),
+            json!({"message_type": "group", "group_id": 10, "messages": params["messages"]})
+        );
+        let send = SendForwardMsg {
+            target: ForwardTarget::Private { id: 20 },
+            messages: forward,
+            preview: ForwardPreview::default(),
+        };
+        assert_eq!(
+            send.params().unwrap(),
+            json!({"message_type": "private", "user_id": 20, "messages": params["messages"]})
+        );
     }
 
     #[test]
     fn raw_actions_and_custom_json_stay_available() {
         let action = Action::custom("vendor_specific", json!({"x": [1, null]}));
         let envelope = action.to_json();
-        assert_eq!(envelope, json!({"action": "vendor_specific", "params": {"x": [1, null]}, "echo": null}));
+        assert_eq!(
+            envelope,
+            json!({"action": "vendor_specific", "params": {"x": [1, null]}, "echo": null})
+        );
         let mut action = Action::send_group_msg(10, json!("hi"), false);
         action.echo = Some("e1".into());
         assert_eq!(action.to_json()["echo"], "e1");
-        assert_eq!(Action::custom("vendor_specific", json!({"x": [1, null]})).params, envelope["params"]);
-        assert_eq!(Action::send_group_msg(10, json!("hi"), false).params, json!({"group_id": 10, "message": "hi", "auto_escape": false}));
-        assert_eq!(Action::send_private_msg(20, json!("hi"), true).params, json!({"user_id": 20, "message": "hi", "auto_escape": true}));
-        assert_eq!(Action::get_group_member_info(10, 20, false).params, json!({"group_id": 10, "user_id": 20, "no_cache": false}));
-        assert_eq!(Action::get_cookies("qun.qq.com").params, json!({"domain": "qun.qq.com"}));
-        assert_eq!(Action::set_group_ban(10, 20, 60).params, json!({"group_id": 10, "user_id": 20, "duration": 60}));
+        assert_eq!(
+            Action::custom("vendor_specific", json!({"x": [1, null]})).params,
+            envelope["params"]
+        );
+        assert_eq!(
+            Action::send_group_msg(10, json!("hi"), false).params,
+            json!({"group_id": 10, "message": "hi", "auto_escape": false})
+        );
+        assert_eq!(
+            Action::send_private_msg(20, json!("hi"), true).params,
+            json!({"user_id": 20, "message": "hi", "auto_escape": true})
+        );
+        assert_eq!(
+            Action::get_group_member_info(10, 20, false).params,
+            json!({"group_id": 10, "user_id": 20, "no_cache": false})
+        );
+        assert_eq!(
+            Action::get_cookies("qun.qq.com").params,
+            json!({"domain": "qun.qq.com"})
+        );
+        assert_eq!(
+            Action::set_group_ban(10, 20, 60).params,
+            json!({"group_id": 10, "user_id": 20, "duration": 60})
+        );
     }
 
     #[test]
     fn decoding_separates_failure_malformed_data_and_async() {
-        let failed = decode(&DeleteMsg { message_id: -42 }, json!({"status": "ok", "retcode": 1200, "wording": "not allowed"}));
-        assert!(matches!(failed, Err(Error::ApiFailed { retcode: 1200, .. })));
-        let failed = decode(&SetGroupBan { group_id: 10, user_id: 20, duration: 60 }, json!({"status": "failed", "retcode": 0, "data": {}}));
+        let failed = decode(
+            &DeleteMsg { message_id: -42 },
+            json!({"status": "ok", "retcode": 1200, "wording": "not allowed"}),
+        );
+        assert!(matches!(
+            failed,
+            Err(Error::ApiFailed { retcode: 1200, .. })
+        ));
+        let failed = decode(
+            &SetGroupBan {
+                group_id: 10,
+                user_id: 20,
+                duration: 60,
+            },
+            json!({"status": "failed", "retcode": 0, "data": {}}),
+        );
         assert!(matches!(failed, Err(Error::ApiFailed { retcode: 0, .. })));
-        let accepted = decode(&SendGroupMsg { group_id: 10, message: MessagePayload::LiteralText("hi".into()) }, json!({"status": "async", "retcode": 1}));
+        let accepted = decode(
+            &SendGroupMsg {
+                group_id: 10,
+                message: MessagePayload::LiteralText("hi".into()),
+            },
+            json!({"status": "async", "retcode": 1}),
+        );
         assert!(matches!(accepted, Err(Error::ApiAccepted { retcode: 1 })));
-        let accepted = decode(&SetRestart { delay: None }, json!({"status": 1, "retcode": 1}));
+        let accepted = decode(
+            &SetRestart { delay: None },
+            json!({"status": 1, "retcode": 1}),
+        );
         assert!(matches!(accepted, Err(Error::ApiAccepted { retcode: 1 })));
-        let malformed = decode(&GetStatus {}, json!({"status": "ok", "retcode": 0, "data": {}}));
+        let malformed = decode(
+            &GetStatus {},
+            json!({"status": "ok", "retcode": 0, "data": {}}),
+        );
         assert!(matches!(malformed, Err(Error::InvalidResponse(_))));
         let bad_envelope = decode(&CleanCache {}, json!([]));
         assert!(matches!(bad_envelope, Err(Error::InvalidResponse(_))));
-        assert_eq!(decode(&CleanCache {}, json!({"status": "ok", "retcode": 0})).unwrap(), ());
-        assert_eq!(decode(&SetGroupName { group_id: 10, group_name: "a".into() }, json!({"status": "ok", "retcode": 0, "data": {"extra": 1}})).unwrap(), ());
+        assert_eq!(
+            decode(&CleanCache {}, json!({"status": "ok", "retcode": 0})).unwrap(),
+            ()
+        );
+        assert_eq!(
+            decode(
+                &SetGroupName {
+                    group_id: 10,
+                    group_name: "a".into()
+                },
+                json!({"status": "ok", "retcode": 0, "data": {"extra": 1}})
+            )
+            .unwrap(),
+            ()
+        );
     }
 
     #[test]
@@ -1084,9 +1487,30 @@ mod tests {
         assert_eq!(forward.res_id.as_deref(), Some("opaque/res"));
         assert_eq!(forward.forward_id.as_deref(), Some("forward-opaque"));
         assert_eq!(forward.extra["extra"], "keep");
-        let upload = UploadGroupFile { group_id: 10, file: "file:///tmp/a".into(), name: None, folder: None, folder_id: None, upload_file: None };
-        assert_eq!(decode(&upload, json!({"status": "ok", "retcode": 0, "data": null})).unwrap().file_id, None);
-        assert_eq!(decode(&upload, json!({"status": "ok", "retcode": 0, "data": {"file_id": "opaque-file"}})).unwrap().file_id.as_deref(), Some("opaque-file"));
+        let upload = UploadGroupFile {
+            group_id: 10,
+            file: "file:///tmp/a".into(),
+            name: None,
+            folder: None,
+            folder_id: None,
+            upload_file: None,
+        };
+        assert_eq!(
+            decode(&upload, json!({"status": "ok", "retcode": 0, "data": null}))
+                .unwrap()
+                .file_id,
+            None
+        );
+        assert_eq!(
+            decode(
+                &upload,
+                json!({"status": "ok", "retcode": 0, "data": {"file_id": "opaque-file"}})
+            )
+            .unwrap()
+            .file_id
+            .as_deref(),
+            Some("opaque-file")
+        );
     }
 
     #[test]
@@ -1095,7 +1519,14 @@ mod tests {
         assert!(status.online && !status.good);
         assert_eq!(status.time, Some(12));
         assert_eq!(status.extra["other"], "keep");
-        assert!(!decode(&CanSendImage {}, json!({"status": "ok", "retcode": 0, "data": {"yes": false}})).unwrap().yes);
+        assert!(
+            !decode(
+                &CanSendImage {},
+                json!({"status": "ok", "retcode": 0, "data": {"yes": false}})
+            )
+            .unwrap()
+            .yes
+        );
         let version = decode(&GetVersionInfo {}, json!({"status": "ok", "retcode": 0, "data": {"app_name": "a", "app_version": "b", "protocol_version": 11}})).unwrap();
         assert_eq!(version.protocol_version, "11");
         let member = decode(&GetGroupMemberInfo { group_id: 10, user_id: 20, no_cache: true }, json!({
@@ -1108,20 +1539,33 @@ mod tests {
             "status": "ok", "retcode": 0, "data": {"group_id": 10, "current_talkative": {"user_id": 20, "nickname": "Alice", "day_count": 3}, "strong_newbie_list": [{"user_id": 21, "nickname": "Bob", "description": "new"}]}
         })).unwrap();
         assert_eq!(honor.current_talkative.unwrap().day_count, 3);
-        assert_eq!(honor.strong_newbie_list.unwrap()[0].description.as_deref(), Some("new"));
+        assert_eq!(
+            honor.strong_newbie_list.unwrap()[0].description.as_deref(),
+            Some("new")
+        );
         let credentials = decode(&GetCredentials { domain: None }, json!({"status": "ok", "retcode": 0, "data": {"cookies": "a=b", "token": 12, "csrf_token": 12, "extra": 1}})).unwrap();
         assert_eq!(credentials.token, Some(12));
         assert_eq!(credentials.extra["extra"], 1);
-        let legacy = decode(&GetCredentials { domain: None }, json!({"status": "ok", "retcode": 0, "data": {"cookies": "a=b", "csrf_token": 7}})).unwrap();
+        let legacy = decode(
+            &GetCredentials { domain: None },
+            json!({"status": "ok", "retcode": 0, "data": {"cookies": "a=b", "csrf_token": 7}}),
+        )
+        .unwrap();
         assert_eq!(legacy.csrf(), 7);
         let forward = decode(&GetForwardMsg { id: "opaque".into() }, json!({
             "status": "ok", "retcode": 0, "data": {"messages": [{"sender": {"user_id": 1, "nickname": "A"}, "message": [{"type": "text", "data": {"text": "hello"}}], "time": 1}], "provider": 1}
         })).unwrap();
         assert_eq!(forward.extra["provider"], 1);
-        assert!(matches!(&forward.messages[0], ForwardMessageNode::Message(_)));
+        assert!(matches!(
+            &forward.messages[0],
+            ForwardMessageNode::Message(_)
+        ));
         let forward = decode(&GetForwardMsgByMessageId { message_id: -42 }, json!({
             "status": "ok", "retcode": 0, "data": {"message": [{"type": "node", "data": {"id": "1", "name": "A", "uin": "2", "content": [{"type": "text", "data": {"text": "hi"}}]}}]}
         })).unwrap();
-        assert!(matches!(&forward.messages[0], ForwardMessageNode::Segment(_)));
+        assert!(matches!(
+            &forward.messages[0],
+            ForwardMessageNode::Segment(_)
+        ));
     }
 }

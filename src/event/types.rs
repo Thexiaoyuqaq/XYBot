@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use serde::{de, Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
 
 use crate::message::Message;
@@ -11,7 +11,6 @@ use crate::onebot::event::{
 use crate::onebot::message::Segment;
 use crate::onebot::model::{Anonymous, FileInfo, HonorType, Sender};
 
-
 #[derive(Debug, Clone)]
 pub struct EventEnvelope {
     pub event: Event,
@@ -19,7 +18,6 @@ pub struct EventEnvelope {
 }
 
 impl EventEnvelope {
-
     pub fn from_value(raw: Value) -> crate::Result<Self> {
         Ok(Self::decode(raw)?)
     }
@@ -36,7 +34,6 @@ impl<'de> Deserialize<'de> for EventEnvelope {
         Self::decode(Value::deserialize(deserializer)?).map_err(de::Error::custom)
     }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -70,7 +67,6 @@ pub enum EventKind {
 }
 
 impl EventKind {
-
     pub fn from_notice(notice_type: &str, sub_type: &str) -> Self {
         match notice_type {
             "group_upload" => Self::GroupUpload,
@@ -135,9 +131,7 @@ impl EventKind {
     }
 }
 
-
 pub trait EventPayload: Send + Sync + 'static {
-
     fn select(event: &Event) -> Option<Arc<Self>>;
 }
 
@@ -183,9 +177,7 @@ macro_rules! define_event {
 define_event!(
     PrivateMessage(PrivateMessageEvent),
     GroupMessage(GroupMessageEvent),
-
     PrivateMessageSent(PrivateMessageSentEvent),
-
     GroupMessageSent(GroupMessageSentEvent),
     FriendRequest(FriendRequestEvent),
     GroupRequest(GroupRequestEvent),
@@ -209,7 +201,6 @@ define_event!(
 );
 
 impl Event {
-
     pub fn kind(&self) -> EventKind {
         match self {
             Self::PrivateMessage(_) => EventKind::PrivateMessage,
@@ -245,11 +236,9 @@ impl Event {
         }
     }
 
-
     pub fn self_id(&self) -> Option<i64> {
         self.metadata().0
     }
-
 
     pub fn time(&self) -> Option<i64> {
         self.metadata().1
@@ -290,7 +279,9 @@ impl Event {
             EventKind::Lifecycle => decode_payload(raw, Self::Lifecycle),
             EventKind::Heartbeat => decode_payload(raw, Self::Heartbeat),
             EventKind::Other => Ok(Self::Other(Arc::new(OtherEvent {
-                time: raw.get("time").and_then(|value| deserialize_i64(value).ok()),
+                time: raw
+                    .get("time")
+                    .and_then(|value| deserialize_i64(value).ok()),
                 self_id: raw
                     .get("self_id")
                     .and_then(|value| deserialize_i64(value).ok()),
@@ -307,7 +298,6 @@ fn decode_payload<T: de::DeserializeOwned>(
 ) -> serde_json::Result<Event> {
     Ok(wrap(Arc::new(T::deserialize(raw)?)))
 }
-
 
 #[derive(Debug, Clone)]
 pub struct OtherEvent {
@@ -404,7 +394,6 @@ impl GroupMessageEvent {
     }
 }
 
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct FriendRequestEvent {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -418,7 +407,6 @@ pub struct FriendRequestEvent {
     pub comment: String,
     pub flag: String,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupRequestEvent {
@@ -439,7 +427,6 @@ pub struct GroupRequestEvent {
     pub flag: String,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupRequestType {
     Apply,
@@ -448,7 +435,6 @@ pub enum GroupRequestType {
 }
 
 impl GroupRequestType {
-
     pub fn as_str(&self) -> &str {
         match self {
             Self::Apply => "add",
@@ -468,7 +454,6 @@ impl<'de> Deserialize<'de> for GroupRequestType {
         })
     }
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupMemberChangeEvent {
@@ -493,7 +478,6 @@ pub struct GroupMemberChangeEvent {
     pub reason: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum MemberChange {
     #[serde(rename = "group_increase")]
@@ -502,7 +486,6 @@ pub enum MemberChange {
     Left,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupIdentityStatus {
@@ -510,7 +493,6 @@ pub enum GroupIdentityStatus {
 
     Unknown,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupAdminChangeEvent {
@@ -527,7 +509,6 @@ pub struct GroupAdminChangeEvent {
 }
 
 impl GroupAdminChangeEvent {
-
     pub fn promoted(&self) -> Option<bool> {
         match self.sub_type.as_str() {
             "set" => Some(true),
@@ -536,7 +517,6 @@ impl GroupAdminChangeEvent {
         }
     }
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupUploadEvent {
@@ -551,7 +531,6 @@ pub struct GroupUploadEvent {
     pub file: FileInfo,
     pub sub_type: Option<String>,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupBanEvent {
@@ -574,17 +553,14 @@ pub struct GroupBanEvent {
 }
 
 impl GroupBanEvent {
-
     pub fn is_ban(&self) -> bool {
         self.sub_type == "ban"
     }
-
 
     pub fn is_whole(&self) -> bool {
         self.user_id.is_none()
     }
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MessageRecallEvent {
@@ -606,7 +582,6 @@ pub struct MessageRecallEvent {
     pub reason: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum RecallScope {
     #[serde(rename = "group_recall")]
@@ -614,7 +589,6 @@ pub enum RecallScope {
     #[serde(rename = "friend_recall")]
     Friend,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FriendAddEvent {
@@ -626,7 +600,6 @@ pub struct FriendAddEvent {
     pub user_id: i64,
     pub sub_type: Option<String>,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PokeEvent {
@@ -647,12 +620,10 @@ pub struct PokeEvent {
 }
 
 impl PokeEvent {
-
     pub fn pokes_me(&self) -> bool {
         self.target_id == self.self_id
     }
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LuckyKingEvent {
@@ -671,7 +642,6 @@ pub struct LuckyKingEvent {
     pub sub_type: String,
 }
 
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupHonorEvent {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -685,7 +655,6 @@ pub struct GroupHonorEvent {
     pub sub_type: String,
     pub honor_type: HonorType,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupCardEvent {
@@ -702,7 +671,6 @@ pub struct GroupCardEvent {
     pub card_old: String,
 }
 
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupTitleEvent {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -716,7 +684,6 @@ pub struct GroupTitleEvent {
     pub sub_type: String,
     pub title: String,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EssenceEvent {
@@ -735,7 +702,6 @@ pub struct EssenceEvent {
     pub sub_type: String,
 }
 
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct OfflineFileEvent {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -748,7 +714,6 @@ pub struct OfflineFileEvent {
     pub file: OfflineFileInfo,
 }
 
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct OfflineFileInfo {
     pub name: String,
@@ -756,7 +721,6 @@ pub struct OfflineFileInfo {
     pub size: i64,
     pub url: String,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BotStatusEvent {
@@ -769,14 +733,12 @@ pub struct BotStatusEvent {
     pub sub_type: BotStatusSubType,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotStatusSubType {
     Online,
     Offline,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BotOfflineEvent {
@@ -792,7 +754,6 @@ pub struct BotOfflineEvent {
     pub message: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct LifecycleEvent {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -802,7 +763,6 @@ pub struct LifecycleEvent {
 
     pub sub_type: String,
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct HeartbeatEvent {

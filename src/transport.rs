@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -8,12 +8,14 @@ use serde_json::Value;
 use subtle::ConstantTimeEq;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_hdr_async_with_config, connect_async_with_config};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, accept_hdr_async_with_config, connect_async_with_config,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -24,9 +26,7 @@ use crate::onebot::response::ApiResponse;
 
 pub(crate) type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-
 pub(crate) enum Pending {
-
     Single(oneshot::Sender<Result<ApiResponse>>),
 
     Stream(StreamPending),
@@ -39,9 +39,7 @@ pub(crate) struct StreamPending {
     max_buffer_bytes: usize,
 }
 
-
 pub(crate) type PendingTable = Arc<DashMap<String, Pending>>;
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
@@ -70,7 +68,6 @@ impl Shared {
     }
 }
 
-
 #[derive(Clone)]
 pub struct Transport {
     commands: mpsc::UnboundedSender<Command>,
@@ -78,8 +75,6 @@ pub struct Transport {
 }
 
 impl Transport {
-
-
     pub async fn start(config: Config, events: mpsc::Sender<Arc<Value>>) -> Result<Self> {
         let pending: PendingTable = Arc::new(DashMap::new());
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -104,50 +99,55 @@ impl Transport {
                     .map_err(|e| Error::Config(format!("反向 WebSocket 监听 {addr} 失败: {e}")))?;
                 tracing::info!(%addr, path = %config.connection.reverse.path, "反向 WebSocket 监听已启动");
                 let (session_tx, session_rx) = mpsc::channel::<WsStream>(1);
-                tokio::spawn(accept_loop(listener, config.clone(), session_tx, shared.clone()));
-                tokio::spawn(supervisor_reverse(config, cmd_rx, session_rx, shared.clone()));
+                tokio::spawn(accept_loop(
+                    listener,
+                    config.clone(),
+                    session_tx,
+                    shared.clone(),
+                ));
+                tokio::spawn(supervisor_reverse(
+                    config,
+                    cmd_rx,
+                    session_rx,
+                    shared.clone(),
+                ));
             }
         }
 
-        Ok(Self { commands: cmd_tx, shared })
+        Ok(Self {
+            commands: cmd_tx,
+            shared,
+        })
     }
-
 
     pub fn state(&self) -> LinkState {
         *self.shared.state.borrow()
     }
 
-
     pub(crate) fn forget(&self, echo: &str) {
         self.shared.pending.remove(echo);
     }
-
 
     pub(crate) fn pending_table(&self) -> PendingTable {
         self.shared.pending.clone()
     }
 
-
     pub fn watch_state(&self) -> watch::Receiver<LinkState> {
         self.shared.state.subscribe()
     }
-
 
     pub fn is_connected(&self) -> bool {
         self.state() == LinkState::Connected
     }
 
-
     pub fn dropped_events(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
     }
-
 
     pub fn close(&self) {
         self.shared.cancel.cancel();
         fail_pending(&self.shared.pending, "连接已关闭");
     }
-
 
     pub(crate) fn send_request(
         &self,
@@ -159,7 +159,9 @@ impl Transport {
         let echo = Uuid::new_v4().simple().to_string();
         action.echo = Some(echo.clone());
         let (tx, rx) = oneshot::channel();
-        self.shared.pending.insert(echo.clone(), Pending::Single(tx));
+        self.shared
+            .pending
+            .insert(echo.clone(), Pending::Single(tx));
         if self
             .commands
             .send(Command::Send(action.to_json().to_string()))
@@ -170,7 +172,6 @@ impl Transport {
         }
         Ok((echo, rx))
     }
-
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_stream_request(
@@ -206,7 +207,6 @@ impl Transport {
         Ok(echo)
     }
 
-
     pub fn send_unawaited(&self, mut action: Action) -> Result<()> {
         if !self.is_connected() {
             return Err(Error::NotConnected);
@@ -217,7 +217,6 @@ impl Transport {
             .map_err(|_| Error::Connection("连接监督任务已退出".into()))
     }
 }
-
 
 async fn supervisor_forward(
     config: Config,
@@ -290,7 +289,9 @@ async fn connect_ws(url: &url::Url, config: &Config) -> Result<WsStream> {
         .into_client_request()
         .map_err(|e| Error::Config(format!("WebSocket URL 非法: {e}")))?;
 
-    if let (TokenLocation::Bearer, Some(token)) = (config.connection.token_location, config.connection.token()) {
+    if let (TokenLocation::Bearer, Some(token)) =
+        (config.connection.token_location, config.connection.token())
+    {
         let value = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| Error::Config("访问令牌包含非法头字符".into()))?;
         request.headers_mut().insert("Authorization", value);
@@ -318,7 +319,6 @@ fn backoff_delay(initial_ms: u64, max_ms: u64, attempt: u32) -> Duration {
 }
 
 fn redact_url(url: &url::Url) -> String {
-
     let mut clean = url.clone();
     clean.set_query(None);
     clean.to_string()
@@ -333,7 +333,6 @@ fn drain_commands(cmd_rx: &mut mpsc::UnboundedReceiver<Command>) {
         tracing::warn!(dropped, "断开期间有未发送的请求被丢弃");
     }
 }
-
 
 async fn supervisor_reverse(
     config: Config,
@@ -407,7 +406,8 @@ async fn accept_loop(
 }
 
 fn reject(status: StatusCode, message: &str) -> ErrorResponse {
-    let mut response = tokio_tungstenite::tungstenite::http::Response::new(Some(message.to_owned()));
+    let mut response =
+        tokio_tungstenite::tungstenite::http::Response::new(Some(message.to_owned()));
     *response.status_mut() = status;
     response
 }
@@ -437,8 +437,9 @@ async fn reverse_handshake(
     let ws_config = websocket_config(config);
     let result = accept_hdr_async_with_config(
         MaybeTlsStream::Plain(stream),
-        move |request: &Request, response: Response| -> std::result::Result<Response, ErrorResponse> {
-
+        move |request: &Request,
+              response: Response|
+              -> std::result::Result<Response, ErrorResponse> {
             if request.uri().path() != expected_path {
                 return Err(reject(StatusCode::NOT_FOUND, "unknown WebSocket path"));
             }
@@ -450,12 +451,15 @@ async fn reverse_handshake(
                 .and_then(|value| value.trim().parse::<i64>().ok())
                 .filter(|id| *id > 0);
             let Some(self_id) = self_id else {
-                return Err(reject(StatusCode::BAD_REQUEST, "missing or invalid X-Self-ID"));
+                return Err(reject(
+                    StatusCode::BAD_REQUEST,
+                    "missing or invalid X-Self-ID",
+                ));
             };
-            if let Some(allowed) = allowed_self_id {
-                if allowed != self_id {
-                    return Err(reject(StatusCode::FORBIDDEN, "account is not allowed"));
-                }
+            if let Some(allowed) = allowed_self_id
+                && allowed != self_id
+            {
+                return Err(reject(StatusCode::FORBIDDEN, "account is not allowed"));
             }
 
             let role = request
@@ -476,14 +480,11 @@ async fn reverse_handshake(
                     .get("authorization")
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.strip_prefix("Bearer "));
-                let query_token = request
-                    .uri()
-                    .query()
-                    .and_then(|query| {
-                        url::form_urlencoded::parse(query.as_bytes())
-                            .find(|(key, _)| key == "access_token")
-                            .map(|(_, value)| value.into_owned())
-                    });
+                let query_token = request.uri().query().and_then(|query| {
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .find(|(key, _)| key == "access_token")
+                        .map(|(_, value)| value.into_owned())
+                });
                 let authorized = header_token
                     .map(|presented| constant_eq(presented.as_bytes(), token.as_bytes()))
                     .unwrap_or(false)
@@ -495,10 +496,12 @@ async fn reverse_handshake(
                 }
             }
 
-            match shared_in_cb
-                .active
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            {
+            match shared_in_cb.active.compare_exchange(
+                false,
+                true,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => {
                     claimed_in_cb.store(true, Ordering::Release);
                     if let Ok(mut slot) = self_id_slot_cb.lock() {
@@ -530,7 +533,6 @@ async fn reverse_handshake(
     }
 }
 
-
 async fn run_session(
     mut ws: WsStream,
     cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
@@ -541,7 +543,9 @@ async fn run_session(
     let idle_timeout = (config.connection.idle_timeout_ms > 0)
         .then(|| Duration::from_millis(config.connection.idle_timeout_ms));
     let mut ping_timer = (config.connection.heartbeat_interval_ms > 0).then(|| {
-        let mut interval = tokio::time::interval(Duration::from_millis(config.connection.heartbeat_interval_ms));
+        let mut interval = tokio::time::interval(Duration::from_millis(
+            config.connection.heartbeat_interval_ms,
+        ));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval
     });
@@ -572,10 +576,10 @@ async fn run_session(
                     None => std::future::pending::<()>().await,
                 }
             } => {
-                if let Some(idle) = idle_timeout {
-                    if last_rx.elapsed() >= idle {
-                        return format!("超过 {idle:?} 未收到数据");
-                    }
+                if let Some(idle) = idle_timeout
+                    && last_rx.elapsed() >= idle
+                {
+                    return format!("超过 {idle:?} 未收到数据");
                 }
                 match tokio::time::timeout(write_timeout, ws.send(WsMessage::Ping(Vec::new().into()))).await {
                     Ok(Ok(())) => {}
@@ -613,7 +617,6 @@ async fn run_session(
     }
 }
 
-
 fn route_frame(text: &str, shared: &Shared) {
     let value: Value = match serde_json::from_str(text) {
         Ok(value) => value,
@@ -636,18 +639,19 @@ fn route_frame(text: &str, shared: &Shared) {
             Pending::Single(tx) => {
                 let _ = tx.send(ApiResponse::parse(&value));
             }
-            Pending::Stream(stream) => deliver_stream_frame(text.len(), echo.to_string(), stream, &value, shared),
+            Pending::Stream(stream) => {
+                deliver_stream_frame(text.len(), echo.to_string(), stream, &value, shared)
+            }
         }
         return;
     }
-
 
     let frame = Arc::new(value);
     match shared.events.try_send(frame) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(_)) => {
             let dropped = shared.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-            if dropped == 1 || dropped % 100 == 0 {
+            if dropped == 1 || dropped.is_multiple_of(100) {
                 tracing::warn!(dropped, "事件处理队列已满，丢弃事件");
             }
         }
@@ -701,7 +705,6 @@ fn deliver_stream_frame(
 
 fn stream_terminal(action: &str, response: &ApiResponse) -> Result<bool> {
     if !response.is_ok() {
-
         return Ok(true);
     }
     if action == "upload_file_stream" {
@@ -772,12 +775,18 @@ mod tests {
         let (tx, mut rx) = oneshot::channel();
         shared.pending.insert("abc".into(), Pending::Single(tx));
 
-        route_frame(r#"{"status":"ok","retcode":0,"data":{"x":1},"echo":"abc"}"#, &shared);
+        route_frame(
+            r#"{"status":"ok","retcode":0,"data":{"x":1},"echo":"abc"}"#,
+            &shared,
+        );
         assert!(events.try_recv().is_err(), "回执不应进入事件通道");
         let response = rx.try_recv().unwrap().unwrap();
         assert_eq!(response.data["x"], 1);
 
-        route_frame(r#"{"post_type":"message","message_type":"private"}"#, &shared);
+        route_frame(
+            r#"{"post_type":"message","message_type":"private"}"#,
+            &shared,
+        );
         let event = events.try_recv().expect("事件应进入事件通道");
         assert_eq!(event["message_type"], "private");
     }
@@ -797,9 +806,15 @@ mod tests {
             }),
         );
 
-        route_frame(r#"{"status":"ok","retcode":0,"stream":"stream-action","data":{"type":"stream","data_type":"file_info"},"echo":"s1"}"#, &shared);
+        route_frame(
+            r#"{"status":"ok","retcode":0,"stream":"stream-action","data":{"type":"stream","data_type":"file_info"},"echo":"s1"}"#,
+            &shared,
+        );
         assert!(shared.pending.contains_key("s1"), "非终止帧后应保留等待槽");
-        route_frame(r#"{"status":"ok","retcode":0,"stream":"stream-action","data":{"type":"response"},"echo":"s1"}"#, &shared);
+        route_frame(
+            r#"{"status":"ok","retcode":0,"stream":"stream-action","data":{"type":"response"},"echo":"s1"}"#,
+            &shared,
+        );
         assert!(!shared.pending.contains_key("s1"), "终止帧后应移除等待槽");
 
         let first = rx.try_recv().unwrap().unwrap();
@@ -812,7 +827,8 @@ mod tests {
 
     #[test]
     fn failed_stream_envelope_is_terminal_even_without_marker() {
-        let response = ApiResponse::parse(&serde_json::json!({"status": "failed", "retcode": 1200})).unwrap();
+        let response =
+            ApiResponse::parse(&serde_json::json!({"status": "failed", "retcode": 1200})).unwrap();
         assert!(stream_terminal("download_file_stream", &response).unwrap());
     }
 }

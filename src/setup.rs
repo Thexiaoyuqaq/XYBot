@@ -14,8 +14,11 @@ async fn say(text: &str) {
     let _ = out.flush().await;
 }
 
-
-async fn ask<R: AsyncBufRead + Unpin>(reader: &mut R, label: &str, default: Option<&str>) -> Result<String> {
+async fn ask<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    label: &str,
+    default: Option<&str>,
+) -> Result<String> {
     let hint = match default {
         Some(value) if !value.is_empty() => format!(" [{value}]"),
         Some(_) => String::new(),
@@ -30,7 +33,6 @@ async fn ask<R: AsyncBufRead + Unpin>(reader: &mut R, label: &str, default: Opti
         let mut line = String::new();
         let read = reader.read_line(&mut line).await?;
         if read == 0 {
-
             return match default {
                 Some(value) => Ok(value.to_owned()),
                 None => Err(Error::other("标准输入已结束，无法完成初始化引导")),
@@ -47,7 +49,6 @@ async fn ask<R: AsyncBufRead + Unpin>(reader: &mut R, label: &str, default: Opti
         return Ok(trimmed.to_owned());
     }
 }
-
 
 async fn ask_with<R: AsyncBufRead + Unpin, T, F>(
     reader: &mut R,
@@ -67,31 +68,36 @@ where
     }
 }
 
-
-async fn choose<R: AsyncBufRead + Unpin>(reader: &mut R, title: &str, options: &[&str], default: usize) -> Result<usize> {
+async fn choose<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    title: &str,
+    options: &[&str],
+    default: usize,
+) -> Result<usize> {
     loop {
         say(title).await;
         for (index, option) in options.iter().enumerate() {
             say(&format!("  {}. {option}", index + 1)).await;
         }
         let raw = ask(reader, "请选择", Some(&(default + 1).to_string())).await?;
-        if let Ok(number) = raw.parse::<usize>() {
-            if (1..=options.len()).contains(&number) {
-                return Ok(number - 1);
-            }
+        if let Ok(number) = raw.parse::<usize>()
+            && (1..=options.len()).contains(&number)
+        {
+            return Ok(number - 1);
         }
         say("无效选择，请重新输入。").await;
     }
 }
-
 
 pub async fn wizard(path: &Path) -> Result<Config> {
     let mut reader = BufReader::new(tokio::io::stdin());
     wizard_with_reader(&mut reader, path).await
 }
 
-
-pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &Path) -> Result<Config> {
+pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    path: &Path,
+) -> Result<Config> {
     say("").await;
     say("════════ xybot 初始化引导 ════════").await;
     say(&format!("未找到配置文件：{}", path.display())).await;
@@ -99,7 +105,6 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
     say("").await;
 
     let mut config = Config::default();
-
 
     let mode = choose(
         reader,
@@ -166,21 +171,16 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
         .await?;
         config.connection.reverse.bind = bind;
 
-        let ws_path = ask_with(
-            reader,
-            "WebSocket 路径",
-            Some("/onebot/v11/ws"),
-            |raw| {
-                if raw.starts_with('/')
-                    && !raw.contains(['?', '#'])
-                    && !raw.chars().any(char::is_whitespace)
-                {
-                    Ok(raw.to_owned())
-                } else {
-                    Err("路径必须以 / 开头，且不含空白、? 或 #".into())
-                }
-            },
-        )
+        let ws_path = ask_with(reader, "WebSocket 路径", Some("/onebot/v11/ws"), |raw| {
+            if raw.starts_with('/')
+                && !raw.contains(['?', '#'])
+                && !raw.chars().any(char::is_whitespace)
+            {
+                Ok(raw.to_owned())
+            } else {
+                Err("路径必须以 / 开头，且不含空白、? 或 #".into())
+            }
+        })
         .await?;
         config.connection.reverse.path = ws_path;
 
@@ -214,7 +214,6 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
         config.connection.reverse.self_id = self_id;
     }
 
-
     let format = choose(
         reader,
         "出站消息格式：",
@@ -230,7 +229,6 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
     } else {
         MessageFormat::Cq
     };
-
 
     let level = ask_with(
         reader,
@@ -248,7 +246,6 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
     .await?;
     config.logging.level = level;
 
-
     config.validate()?;
     config.save(path).await?;
 
@@ -259,10 +256,14 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
         ConnectionMode::Forward => {
             say(&format!(
                 "  1. 启动协议端（如 SnowLuma），确保其 WebSocket 服务监听 {}",
-                config.connection.forward_url().map(|mut url| {
-                    url.set_query(None);
-                    url.to_string()
-                }).unwrap_or_default()
+                config
+                    .connection
+                    .forward_url()
+                    .map(|mut url| {
+                        url.set_query(None);
+                        url.to_string()
+                    })
+                    .unwrap_or_default()
             ))
             .await;
             say("  2. 程序将继续运行并自动连接；按 Ctrl+C 退出").await;
@@ -281,7 +282,6 @@ pub async fn wizard_with_reader<R: AsyncBufRead + Unpin>(reader: &mut R, path: &
 
     Ok(config)
 }
-
 
 pub async fn ensure_config(path: &Path, interactive: bool) -> Result<Config> {
     if path.exists() {
@@ -314,10 +314,12 @@ mod tests {
         let path = temp_path("forward-defaults");
         let _ = std::fs::remove_file(&path);
 
-        let mut input = reader("
+        let mut input = reader(
+            "
 
 
-");
+",
+        );
         let config = wizard_with_reader(&mut input, &path).await.unwrap();
         assert_eq!(config.connection.mode, ConnectionMode::Forward);
         assert_eq!(config.connection.url, "ws://127.0.0.1:3001/");
@@ -346,22 +348,29 @@ mod tests {
             "verbose",
             "debug",
         ]
-        .join("
-")
-        + "
+        .join(
+            "
+",
+        ) + "
 ";
         let mut input = reader(Box::leak(input.into_boxed_str()));
         let config = wizard_with_reader(&mut input, &path).await.unwrap();
         assert_eq!(config.connection.mode, ConnectionMode::Reverse);
         assert_eq!(config.connection.reverse.bind.to_string(), "127.0.0.1:4111");
         assert_eq!(config.connection.reverse.path, "/onebot/v11/ws");
-        assert_eq!(config.connection.access_token.as_deref(), Some("secret-token"));
+        assert_eq!(
+            config.connection.access_token.as_deref(),
+            Some("secret-token")
+        );
         assert_eq!(config.connection.reverse.self_id, Some(10001));
         assert_eq!(config.connection.message_format, MessageFormat::Cq);
         assert_eq!(config.logging.level, "debug");
         let loaded = Config::load(&path).await.unwrap();
         assert_eq!(loaded.connection.reverse.self_id, Some(10001));
-        assert_eq!(loaded.connection.access_token.as_deref(), Some("secret-token"));
+        assert_eq!(
+            loaded.connection.access_token.as_deref(),
+            Some("secret-token")
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -378,9 +387,10 @@ mod tests {
             "1",
             "info",
         ]
-        .join("
-")
-        + "
+        .join(
+            "
+",
+        ) + "
 ";
         let mut input = reader(Box::leak(input.into_boxed_str()));
         let config = wizard_with_reader(&mut input, &path).await.unwrap();

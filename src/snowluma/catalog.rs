@@ -1,4 +1,3 @@
-
 pub const SDK_VERSION: &str = "2.4.2";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

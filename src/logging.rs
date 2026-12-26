@@ -2,7 +2,6 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::LoggingConfig;
 
-
 pub fn init(cfg: &LoggingConfig) {
     let filter = std::env::var("XYBOT_LOG")
         .ok()

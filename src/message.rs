@@ -3,26 +3,19 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::onebot::message::{
-    deserialize_segments, CustomReplyOptions, FaceOptions, Segment,
-};
 use crate::Result;
+use crate::onebot::message::{CustomReplyOptions, FaceOptions, Segment, deserialize_segments};
 
-pub use crate::onebot::message::{
-    ForwardMessage, ForwardNode, Mention,
-};
-
+pub use crate::onebot::message::{ForwardMessage, ForwardNode, Mention};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageFormat {
-
     #[default]
     Segments,
 
     Cq,
 }
-
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Message {
@@ -30,39 +23,32 @@ pub struct Message {
 }
 
 impl Message {
-
     pub fn new() -> Self {
         Self::default()
     }
-
 
     pub fn from_text(text: impl Into<String>) -> Self {
         Self::new().text(text)
     }
 
-
     pub fn from_segments(segments: Vec<Segment>) -> Self {
         Self { segments }
     }
-
 
     pub fn push(mut self, seg: Segment) -> Self {
         self.segments.push(seg);
         self
     }
 
-
     pub fn push_mut(&mut self, seg: Segment) -> &mut Self {
         self.segments.push(seg);
         self
     }
 
-
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.segments.push(Segment::text(text));
         self
     }
-
 
     pub fn line(self, text: impl Into<String>) -> Self {
         let mut s = text.into();
@@ -70,26 +56,21 @@ impl Message {
         self.text(s)
     }
 
-
     pub fn mention(self, user_id: i64) -> Self {
         self.push(Segment::mention(user_id))
     }
-
 
     pub fn mention_all(self) -> Self {
         self.push(Segment::mention_all())
     }
 
-
     pub fn reply(self, message_id: i64) -> Self {
         self.push(Segment::reply(message_id))
     }
 
-
     pub fn reply_to(self, message_id: i64, user_id: i64) -> Self {
         self.reply(message_id).mention(user_id).text(" ")
     }
-
 
     pub fn quoted(self, message_id: i64) -> Result<Self> {
         if message_id == 0 || i32::try_from(message_id).is_err() {
@@ -106,117 +87,99 @@ impl Message {
         Ok(quoted)
     }
 
-
     pub fn face(self, id: i32) -> Self {
         self.push(Segment::face(id))
     }
-
 
     pub fn face_with(self, id: i32, options: FaceOptions) -> Self {
         self.push(Segment::face_with(id, options))
     }
 
-
     pub fn image(self, file: impl Into<String>) -> Self {
         self.push(Segment::image(file))
     }
-
 
     pub fn image_named(self, file: impl Into<String>, name: impl Into<String>) -> Self {
         self.push(Segment::image_named(file, name))
     }
 
-
     pub fn voice(self, file: impl Into<String>) -> Self {
         self.push(Segment::record(file))
     }
-
 
     pub fn record(self, file: impl Into<String>) -> Self {
         self.push(Segment::record(file))
     }
 
-
     pub fn video(self, file: impl Into<String>) -> Self {
         self.push(Segment::video(file))
     }
-
 
     pub fn json_card(self, payload: impl Into<String>) -> Self {
         self.push(Segment::json_card(payload))
     }
 
-
     pub fn json_card_value(self, payload: &Value) -> Self {
         self.push(Segment::json_card_value(payload))
     }
-
 
     pub fn xml_card(self, payload: impl Into<String>) -> Self {
         self.push(Segment::xml_card(payload))
     }
 
-
     pub fn poke(self, user_id: i64) -> Self {
         self.push(Segment::poke(user_id))
     }
-
 
     pub fn group_poke(self, user_id: i64, target_id: i64) -> Self {
         self.push(Segment::group_poke(user_id, target_id))
     }
 
-
     pub fn dice(self) -> Self {
         self.push(Segment::dice())
     }
-
 
     pub fn rps(self) -> Self {
         self.push(Segment::rps())
     }
 
-
     pub fn node_ref(self, message_id: i64) -> Self {
         self.push(Segment::node_from(message_id))
     }
 
-
-    pub fn node_custom(self, user_id: i64, nickname: impl Into<String>, content: impl Into<Message>) -> Self {
+    pub fn node_custom(
+        self,
+        user_id: i64,
+        nickname: impl Into<String>,
+        content: impl Into<Message>,
+    ) -> Self {
         let content = content.into();
         self.push(Segment::node_custom(user_id, nickname, content.segments))
     }
-
 
     pub fn custom_reply(self, content: impl Into<Message>, options: CustomReplyOptions) -> Self {
         self.push(Segment::custom_reply(content, options))
     }
 
-
     pub fn forward(self, id: impl Into<String>) -> Self {
         self.push(Segment::forward(id))
     }
-
 
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }
 
-
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
-
 
     pub fn plain_text(&self) -> String {
         Segment::join_text(&self.segments)
     }
 
-
     pub fn to_json(&self) -> Value {
         serde_json::to_value(&self.segments).expect("segments serialize")
     }
-
 
     pub fn encode(&self, format: MessageFormat) -> Result<Value> {
         match format {
@@ -224,7 +187,6 @@ impl Message {
             MessageFormat::Cq => Ok(Value::String(self.to_cq()?)),
         }
     }
-
 
     pub fn to_cq(&self) -> Result<String> {
         Segment::segments_to_cq(&self.segments)
@@ -284,7 +246,6 @@ impl<'de> Deserialize<'de> for Message {
     }
 }
 
-
 #[macro_export]
 macro_rules! msg {
     ($($part:expr),* $(,)?) => {{
@@ -300,12 +261,10 @@ macro_rules! msg {
     }};
 }
 
-
 #[doc(hidden)]
 pub fn _into_segment(part: impl Into<MessagePart>) -> Segment {
     part.into().0
 }
-
 
 #[doc(hidden)]
 pub struct MessagePart(pub Segment);
@@ -335,14 +294,24 @@ mod tests {
 
     #[test]
     fn chain_build_and_encode() {
-        let m = Message::new().text("hi ").mention(42).text(" check").image("http://x/y.png");
+        let m = Message::new()
+            .text("hi ")
+            .mention(42)
+            .text(" check")
+            .image("http://x/y.png");
         assert_eq!(m.plain_text(), "hi  check");
-        assert_eq!(m.to_cq().unwrap(), "hi [CQ:at,qq=42] check[CQ:image,file=http://x/y.png]");
+        assert_eq!(
+            m.to_cq().unwrap(),
+            "hi [CQ:at,qq=42] check[CQ:image,file=http://x/y.png]"
+        );
         assert_eq!(m.segments().len(), 4);
         let json = m.encode(MessageFormat::Segments).unwrap();
         assert_eq!(json[1]["type"], "at");
         let cq = m.encode(MessageFormat::Cq).unwrap();
-        assert_eq!(cq, Value::String("hi [CQ:at,qq=42] check[CQ:image,file=http://x/y.png]".into()));
+        assert_eq!(
+            cq,
+            Value::String("hi [CQ:at,qq=42] check[CQ:image,file=http://x/y.png]".into())
+        );
     }
 
     #[test]
@@ -357,7 +326,11 @@ mod tests {
     fn quote_validation() {
         assert!(Message::from_text("x").quoted(0).is_err());
         assert!(Message::from_text("x").quoted(i64::MIN).is_err());
-        assert!(Message::from_text("x").quoted(i64::from(i32::MAX) + 1).is_err());
+        assert!(
+            Message::from_text("x")
+                .quoted(i64::from(i32::MAX) + 1)
+                .is_err()
+        );
         let quoted = Message::from_text("x").quoted(-42).unwrap();
         assert_eq!(quoted.segments()[0].kind, "reply");
         assert!(quoted.quoted(-41).is_err(), "重复引用应被拒绝");

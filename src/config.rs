@@ -127,7 +127,10 @@ pub struct ApiConfig {
 
 impl Default for ApiConfig {
     fn default() -> Self {
-        Self { timeout_ms: 30_000, max_concurrent: 32 }
+        Self {
+            timeout_ms: 30_000,
+            max_concurrent: 32,
+        }
     }
 }
 
@@ -164,7 +167,10 @@ pub struct LoggingConfig {
 
 impl Default for LoggingConfig {
     fn default() -> Self {
-        Self { level: "info".into(), pretty: false }
+        Self {
+            level: "info".into(),
+            pretty: false,
+        }
     }
 }
 
@@ -204,9 +210,9 @@ impl Config {
     }
 
     pub async fn load(path: &Path) -> Result<Self> {
-        let source = tokio::fs::read_to_string(path).await.map_err(|error| {
-            Error::Config(format!("读取 {} 失败: {error}", path.display()))
-        })?;
+        let source = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|error| Error::Config(format!("读取 {} 失败: {error}", path.display())))?;
         let mut config = Self::parse(&source)?;
         if let Ok(token) = std::env::var("XYBOT_ACCESS_TOKEN") {
             config.connection.access_token = (!token.is_empty()).then_some(token);
@@ -219,12 +225,18 @@ impl Config {
         toml::from_str(source).map_err(|error| Error::Config(error.message().to_owned()))
     }
 
-
     pub async fn write_default(path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(path).await?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await?;
         file.write_all(DEFAULT_CONFIG.as_bytes()).await?;
         file.flush().await?;
         Ok(())
@@ -239,9 +251,11 @@ impl Config {
         Self::load(path).await
     }
 
-
     pub async fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             tokio::fs::create_dir_all(parent).await?;
         }
         let body = toml::to_string_pretty(self)
@@ -256,27 +270,46 @@ impl Config {
             c.forward_url()?;
         } else {
             let reverse = &c.reverse;
-            if !reverse.path.starts_with('/') || reverse.path.contains(['?', '#']) || reverse.path.chars().any(char::is_whitespace) {
-                return Err(Error::Config("connection.reverse.path 必须是有效的绝对 WebSocket 路径".into()));
+            if !reverse.path.starts_with('/')
+                || reverse.path.contains(['?', '#'])
+                || reverse.path.chars().any(char::is_whitespace)
+            {
+                return Err(Error::Config(
+                    "connection.reverse.path 必须是有效的绝对 WebSocket 路径".into(),
+                ));
             }
             if reverse.self_id.is_some_and(|id| id <= 0) {
-                return Err(Error::Config("connection.reverse.self_id 必须大于 0".into()));
+                return Err(Error::Config(
+                    "connection.reverse.self_id 必须大于 0".into(),
+                ));
             }
             if !reverse.bind.ip().is_loopback() && c.token().is_none() {
-                return Err(Error::Config("反向 WebSocket 绑定非回环地址时必须配置访问令牌".into()));
+                return Err(Error::Config(
+                    "反向 WebSocket 绑定非回环地址时必须配置访问令牌".into(),
+                ));
             }
         }
-        if c.reconnect.initial_delay_ms == 0 || c.reconnect.max_delay_ms < c.reconnect.initial_delay_ms {
-            return Err(Error::Config("重连退避应满足 0 < initial_delay_ms <= max_delay_ms".into()));
+        if c.reconnect.initial_delay_ms == 0
+            || c.reconnect.max_delay_ms < c.reconnect.initial_delay_ms
+        {
+            return Err(Error::Config(
+                "重连退避应满足 0 < initial_delay_ms <= max_delay_ms".into(),
+            ));
         }
         if !(1024..=1024 * 1024 * 1024).contains(&c.max_message_bytes) {
-            return Err(Error::Config("connection.max_message_bytes 必须在 1 KiB 到 1 GiB 之间".into()));
+            return Err(Error::Config(
+                "connection.max_message_bytes 必须在 1 KiB 到 1 GiB 之间".into(),
+            ));
         }
         for (name, value, max) in [
             ("api.max_concurrent", self.api.max_concurrent, 4096),
             ("events.queue_capacity", self.events.queue_capacity, 65536),
             ("events.max_concurrent", self.events.max_concurrent, 4096),
-            ("events.max_frame_bytes", self.events.max_frame_bytes, c.max_message_bytes),
+            (
+                "events.max_frame_bytes",
+                self.events.max_frame_bytes,
+                c.max_message_bytes,
+            ),
         ] {
             if !(1..=max).contains(&value) {
                 return Err(Error::Config(format!("{name} 必须在 1 到 {max} 之间")));
@@ -303,16 +336,23 @@ impl Config {
 
 impl ConnectionConfig {
     pub(crate) fn token(&self) -> Option<&str> {
-        self.access_token.as_deref().filter(|token| !token.is_empty())
+        self.access_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
     }
 
-
     pub fn forward_url(&self) -> Result<Url> {
-        let mut url = Url::parse(&self.url).map_err(|_| Error::Config("connection.url 不是有效 URL".into()))?;
-        if !matches!(url.scheme(), "ws" | "wss") || url.host().is_none()
-            || url.fragment().is_some() || !url.username().is_empty() || url.password().is_some()
+        let mut url = Url::parse(&self.url)
+            .map_err(|_| Error::Config("connection.url 不是有效 URL".into()))?;
+        if !matches!(url.scheme(), "ws" | "wss")
+            || url.host().is_none()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
         {
-            return Err(Error::Config("connection.url 必须是无用户信息或片段的 ws:// 或 wss:// 地址".into()));
+            return Err(Error::Config(
+                "connection.url 必须是无用户信息或片段的 ws:// 或 wss:// 地址".into(),
+            ));
         }
         if let (TokenLocation::Query, Some(token)) = (self.token_location, self.token()) {
             let has_token = url.query_pairs().any(|(key, _)| key == "access_token");
@@ -340,10 +380,16 @@ mod tests {
 
     #[test]
     fn query_token_is_encoded_and_existing_parameter_is_respected() {
-        let mut config = ConnectionConfig { access_token: Some("a +&/?".into()), ..ConnectionConfig::default() };
+        let mut config = ConnectionConfig {
+            access_token: Some("a +&/?".into()),
+            ..ConnectionConfig::default()
+        };
         let url = config.forward_url().unwrap();
         assert_eq!(url.query_pairs().next().unwrap().1, "a +&/?");
         config.url.push_str("?access_token=existing");
-        assert_eq!(config.forward_url().unwrap().query().unwrap(), "access_token=existing");
+        assert_eq!(
+            config.forward_url().unwrap().query().unwrap(),
+            "access_token=existing"
+        );
     }
 }

@@ -28,7 +28,6 @@ use crate::config::EventsConfig;
 use crate::error::{Error, Result};
 use crate::message::Message;
 
-
 #[derive(Clone)]
 pub struct EventContext {
     bot: Bot,
@@ -38,48 +37,48 @@ pub struct EventContext {
 
 impl EventContext {
     pub(crate) fn new(bot: Bot, envelope: Arc<EventEnvelope>) -> Self {
-        Self { bot, envelope, stopped: Arc::new(AtomicBool::new(false)) }
+        Self {
+            bot,
+            envelope,
+            stopped: Arc::new(AtomicBool::new(false)),
+        }
     }
-
 
     pub fn bot(&self) -> &Bot {
         &self.bot
     }
 
-
     pub fn envelope(&self) -> &Arc<EventEnvelope> {
         &self.envelope
     }
-
 
     pub fn event(&self) -> &Event {
         &self.envelope.event
     }
 
-
     pub fn raw(&self) -> &Value {
         &self.envelope.raw
     }
-
 
     pub fn stop_propagation(&self) {
         self.stopped.store(true, Ordering::Release);
     }
 
-
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
 
-
     fn message_route(&self) -> Option<(Target, i64)> {
         match self.event() {
-            Event::GroupMessage(message) => Some((Target::Group(message.group_id), message.message_id)),
-            Event::PrivateMessage(message) => Some((Target::Private(message.user_id), message.message_id)),
+            Event::GroupMessage(message) => {
+                Some((Target::Group(message.group_id), message.message_id))
+            }
+            Event::PrivateMessage(message) => {
+                Some((Target::Private(message.user_id), message.message_id))
+            }
             _ => None,
         }
     }
-
 
     pub async fn reply(&self, message: impl Into<Message>) -> Result<i64> {
         let Some((target, _)) = self.message_route() else {
@@ -87,7 +86,6 @@ impl EventContext {
         };
         self.bot.send_to(target, message).await
     }
-
 
     pub async fn quote(&self, message: impl Into<Message>) -> Result<i64> {
         let Some((target, message_id)) = self.message_route() else {
@@ -97,25 +95,26 @@ impl EventContext {
         self.bot.send_to(target, quoted).await
     }
 
-
     pub async fn approve(&self) -> Result<()> {
         match self.event() {
             Event::FriendRequest(request) => {
-                self.bot.accept_friend_request(request.flag.clone(), None).await
+                self.bot
+                    .accept_friend_request(request.flag.clone(), None)
+                    .await
             }
             Event::GroupRequest(request) => {
                 let is_invite = matches!(request.sub_type, GroupRequestType::Invite);
-                self.bot.accept_group_request(request.flag.clone(), is_invite).await
+                self.bot
+                    .accept_group_request(request.flag.clone(), is_invite)
+                    .await
             }
             _ => Err(Error::NotRequest("approve")),
         }
     }
 
-
     pub async fn reject(&self) -> Result<()> {
         self.reject_with_reason(None::<String>).await
     }
-
 
     pub async fn reject_with_reason(&self, reason: impl Into<Option<String>>) -> Result<()> {
         let reason = reason.into();
@@ -124,17 +123,15 @@ impl EventContext {
                 self.bot.reject_friend_request(request.flag.clone()).await
             }
             Event::GroupRequest(request) => {
-                self.bot.reject_group_request(request.flag.clone(), reason).await
+                self.bot
+                    .reject_group_request(request.flag.clone(), reason)
+                    .await
             }
             _ => Err(Error::NotRequest("reject")),
         }
     }
 
-
-    pub async fn quick_operation(
-        &self,
-        operation: serde_json::Map<String, Value>,
-    ) -> Result<()> {
+    pub async fn quick_operation(&self, operation: serde_json::Map<String, Value>) -> Result<()> {
         let Some(context) = self.raw().as_object().cloned() else {
             return Err(Error::other("当前事件原始帧不是 JSON 对象"));
         };
@@ -142,10 +139,8 @@ impl EventContext {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub struct CommandOptions {
-
     pub prefixes: Vec<String>,
 
     pub trim: bool,
@@ -155,26 +150,32 @@ pub struct CommandOptions {
 
 impl Default for CommandOptions {
     fn default() -> Self {
-        Self { prefixes: vec!["/".into()], trim: true, case_sensitive: false }
+        Self {
+            prefixes: vec!["/".into()],
+            trim: true,
+            case_sensitive: false,
+        }
     }
 }
 
 impl CommandOptions {
-
     pub fn no_prefix() -> Self {
-        Self { prefixes: vec![String::new()], ..Self::default() }
+        Self {
+            prefixes: vec![String::new()],
+            ..Self::default()
+        }
     }
 
-
     pub fn with_prefix(prefix: impl Into<String>) -> Self {
-        Self { prefixes: vec![prefix.into()], ..Self::default() }
+        Self {
+            prefixes: vec![prefix.into()],
+            ..Self::default()
+        }
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandMatch {
-
     pub command: String,
 
     pub text: String,
@@ -186,18 +187,23 @@ pub struct CommandMatch {
     pub prefix: String,
 }
 
-
 pub fn match_command(raw: &str, command: &str, options: &CommandOptions) -> Option<CommandMatch> {
     let raw = if options.trim { raw.trim() } else { raw };
     for prefix in &options.prefixes {
         if !prefix.is_empty() && !raw.starts_with(prefix.as_str()) {
             continue;
         }
-        let text = if prefix.is_empty() { raw } else { raw[prefix.len()..].trim_start() };
+        let text = if prefix.is_empty() {
+            raw
+        } else {
+            raw[prefix.len()..].trim_start()
+        };
         if text.is_empty() {
             continue;
         }
-        let Some(head) = text.split_whitespace().next() else { continue };
+        let Some(head) = text.split_whitespace().next() else {
+            continue;
+        };
         let matches = if options.case_sensitive {
             head == command
         } else {
@@ -223,12 +229,10 @@ pub fn match_command(raw: &str, command: &str, options: &CommandOptions) -> Opti
     None
 }
 
-
 type BoxResultFuture = BoxFuture<'static, Result<()>>;
 type HandlerFn = Arc<dyn Fn(EventContext, Arc<EventEnvelope>) -> BoxResultFuture + Send + Sync>;
-type TypedHandlerFn = Arc<
-    dyn Fn(EventContext, Arc<EventEnvelope>) -> Option<BoxResultFuture> + Send + Sync,
->;
+type TypedHandlerFn =
+    Arc<dyn Fn(EventContext, Arc<EventEnvelope>) -> Option<BoxResultFuture> + Send + Sync>;
 type MiddlewareFn = Arc<
     dyn Fn(EventContext, Arc<EventEnvelope>) -> BoxFuture<'static, Result<MiddlewareControl>>
         + Send
@@ -237,9 +241,7 @@ type MiddlewareFn = Arc<
 type CommandHandlerFn = Arc<dyn Fn(EventContext, CommandMatch) -> BoxResultFuture + Send + Sync>;
 type Predicate = Arc<dyn Fn(&EventEnvelope) -> bool + Send + Sync>;
 
-
 pub enum MiddlewareControl {
-
     Continue,
 
     Stop,
@@ -267,7 +269,6 @@ struct BusInner {
     next_waiter: AtomicU64,
 }
 
-
 #[derive(Clone)]
 pub struct EventBus {
     inner: Arc<BusInner>,
@@ -276,7 +277,6 @@ pub struct EventBus {
 }
 
 impl EventBus {
-
     pub fn new(bot: Bot) -> Self {
         Self {
             inner: Arc::new(BusInner {
@@ -293,17 +293,14 @@ impl EventBus {
         }
     }
 
-
     pub fn with_handler_timeout(mut self, timeout: Duration) -> Self {
         self.handler_timeout = timeout;
         self
     }
 
-
     pub fn bot(&self) -> &Bot {
         &self.bot
     }
-
 
     pub fn on<P, F, Fut>(&self, handler: F)
     where
@@ -315,9 +312,12 @@ impl EventBus {
             let payload = P::select(&envelope.event)?;
             Some(Box::pin(handler(ctx, payload)))
         });
-        self.inner.typed.write().expect("bus lock poisoned").push(invoke);
+        self.inner
+            .typed
+            .write()
+            .expect("bus lock poisoned")
+            .push(invoke);
     }
-
 
     pub fn on_kind<F, Fut>(&self, kind: EventKind, handler: F)
     where
@@ -334,30 +334,32 @@ impl EventBus {
             .push(invoke);
     }
 
-
     pub fn on_any<F, Fut>(&self, handler: F)
     where
         F: Fn(EventContext, Arc<EventEnvelope>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         let invoke: HandlerFn = Arc::new(move |ctx, envelope| Box::pin(handler(ctx, envelope)));
-        self.inner.any.write().expect("bus lock poisoned").push(invoke);
+        self.inner
+            .any
+            .write()
+            .expect("bus lock poisoned")
+            .push(invoke);
     }
-
 
     pub fn use_middleware<F, Fut>(&self, middleware: F)
     where
         F: Fn(EventContext, Arc<EventEnvelope>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<MiddlewareControl>> + Send + 'static,
     {
-        let invoke: MiddlewareFn = Arc::new(move |ctx, envelope| Box::pin(middleware(ctx, envelope)));
+        let invoke: MiddlewareFn =
+            Arc::new(move |ctx, envelope| Box::pin(middleware(ctx, envelope)));
         self.inner
             .middleware
             .write()
             .expect("bus lock poisoned")
             .push(invoke);
     }
-
 
     pub fn command<F, Fut>(&self, command: &str, handler: F)
     where
@@ -366,7 +368,6 @@ impl EventBus {
     {
         self.command_with(command, CommandOptions::default(), handler);
     }
-
 
     pub fn command_with<F, Fut>(&self, command: &str, options: CommandOptions, handler: F)
     where
@@ -385,7 +386,6 @@ impl EventBus {
             .push(entry);
     }
 
-
     pub fn wait_for<F>(&self, predicate: F) -> EventWaiter
     where
         F: Fn(&EventEnvelope) -> bool + Send + Sync + 'static,
@@ -396,7 +396,11 @@ impl EventBus {
             .waiters
             .lock()
             .expect("waiter lock poisoned")
-            .push(Waiter { id, predicate: Arc::new(predicate), tx });
+            .push(Waiter {
+                id,
+                predicate: Arc::new(predicate),
+                tx,
+            });
         EventWaiter {
             bus: self.clone(),
             id,
@@ -404,7 +408,10 @@ impl EventBus {
         }
     }
 
-    fn take_matching_waiters(&self, envelope: &EventEnvelope) -> Vec<oneshot::Sender<Arc<EventEnvelope>>> {
+    fn take_matching_waiters(
+        &self,
+        envelope: &EventEnvelope,
+    ) -> Vec<oneshot::Sender<Arc<EventEnvelope>>> {
         let mut waiters = self.inner.waiters.lock().expect("waiter lock poisoned");
         let mut senders = Vec::new();
         let mut index = 0;
@@ -425,10 +432,8 @@ impl EventBus {
         }
     }
 
-
     pub async fn dispatch(&self, envelope: Arc<EventEnvelope>) {
         let ctx = EventContext::new(self.bot.clone(), envelope.clone());
-
 
         let middleware: Vec<MiddlewareFn> = {
             let guard = self.inner.middleware.read().expect("bus lock poisoned");
@@ -451,11 +456,9 @@ impl EventBus {
             return;
         }
 
-
         for waiter in self.take_matching_waiters(&envelope) {
             let _ = waiter.send(envelope.clone());
         }
-
 
         let typed: Vec<TypedHandlerFn> = {
             let guard = self.inner.typed.read().expect("bus lock poisoned");
@@ -470,7 +473,6 @@ impl EventBus {
             }
         }
 
-
         let kind = envelope.event.kind();
         let kind_handlers: Vec<HandlerFn> = {
             let guard = self.inner.by_kind.read().expect("bus lock poisoned");
@@ -480,9 +482,9 @@ impl EventBus {
             if ctx.is_stopped() {
                 return;
             }
-            self.run_handler("kind", handler(ctx.clone(), envelope.clone())).await;
+            self.run_handler("kind", handler(ctx.clone(), envelope.clone()))
+                .await;
         }
-
 
         let any: Vec<HandlerFn> = {
             let guard = self.inner.any.read().expect("bus lock poisoned");
@@ -492,16 +494,22 @@ impl EventBus {
             if ctx.is_stopped() {
                 return;
             }
-            self.run_handler("any", handler(ctx.clone(), envelope.clone())).await;
+            self.run_handler("any", handler(ctx.clone(), envelope.clone()))
+                .await;
         }
-
 
         if let Some(raw_message) = message_raw_message(&envelope.event) {
             let commands: Vec<(String, CommandOptions, CommandHandlerFn)> = {
                 let guard = self.inner.commands.read().expect("bus lock poisoned");
                 guard
                     .iter()
-                    .map(|entry| (entry.command.clone(), entry.options.clone(), entry.handler.clone()))
+                    .map(|entry| {
+                        (
+                            entry.command.clone(),
+                            entry.options.clone(),
+                            entry.handler.clone(),
+                        )
+                    })
                     .collect()
             };
             for (command, options, handler) in commands {
@@ -509,7 +517,8 @@ impl EventBus {
                     return;
                 }
                 if let Some(matched) = match_command(raw_message, &command, &options) {
-                    self.run_handler("command", handler(ctx.clone(), matched)).await;
+                    self.run_handler("command", handler(ctx.clone(), matched))
+                        .await;
                 }
             }
         }
@@ -519,14 +528,24 @@ impl EventBus {
         match tokio::time::timeout(self.handler_timeout, future).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::error!(label, %error, "事件处理器失败"),
-            Err(_) => tracing::error!(label, timeout_ms = self.handler_timeout.as_millis() as u64, "事件处理器超时"),
+            Err(_) => tracing::error!(
+                label,
+                timeout_ms = self.handler_timeout.as_millis() as u64,
+                "事件处理器超时"
+            ),
         }
     }
 
-
     pub fn handler_count(&self) -> usize {
         let typed = self.inner.typed.read().expect("bus lock poisoned").len();
-        let by_kind: usize = self.inner.by_kind.read().expect("bus lock poisoned").values().map(Vec::len).sum();
+        let by_kind: usize = self
+            .inner
+            .by_kind
+            .read()
+            .expect("bus lock poisoned")
+            .values()
+            .map(Vec::len)
+            .sum();
         let any = self.inner.any.read().expect("bus lock poisoned").len();
         let commands = self.inner.commands.read().expect("bus lock poisoned").len();
         typed + by_kind + any + commands
@@ -543,7 +562,6 @@ fn message_raw_message(event: &Event) -> Option<&str> {
     }
 }
 
-
 pub struct EventWaiter {
     bus: EventBus,
     id: u64,
@@ -551,7 +569,6 @@ pub struct EventWaiter {
 }
 
 impl EventWaiter {
-
     pub async fn wait_timeout(self, timeout: Duration) -> Result<Arc<EventEnvelope>> {
         match tokio::time::timeout(timeout, self).await {
             Ok(result) => result,
@@ -589,7 +606,6 @@ impl Drop for EventWaiter {
     }
 }
 
-
 #[derive(Clone)]
 pub struct EventPump {
     tracker: TaskTracker,
@@ -597,8 +613,6 @@ pub struct EventPump {
 }
 
 impl EventPump {
-
-
     pub fn spawn(
         mut rx: mpsc::Receiver<Arc<Value>>,
         bus: EventBus,
@@ -630,7 +644,9 @@ impl EventPump {
                 if envelope.event.kind() == EventKind::Heartbeat && !include_heartbeats {
                     continue;
                 }
-                let Ok(permit) = semaphore.clone().acquire_owned().await else { break };
+                let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                    break;
+                };
                 let bus = bus.clone();
                 tracker_for_loop.spawn(async move {
                     let _permit = permit;
@@ -643,11 +659,13 @@ impl EventPump {
         Self { tracker, cancel }
     }
 
-
     pub async fn shutdown(&self, grace: Duration) {
         self.cancel.cancel();
         self.tracker.close();
-        if tokio::time::timeout(grace, self.tracker.wait()).await.is_err() {
+        if tokio::time::timeout(grace, self.tracker.wait())
+            .await
+            .is_err()
+        {
             tracing::warn!(
                 grace_ms = grace.as_millis() as u64,
                 "部分事件处理未在宽限期内完成，剩余任务将在进程退出时终止"
@@ -684,7 +702,10 @@ mod tests {
     fn command_options_variants() {
         assert!(match_command("echo hi", "echo", &CommandOptions::no_prefix()).is_some());
         assert!(match_command("!echo hi", "echo", &CommandOptions::with_prefix("!")).is_some());
-        let sensitive = CommandOptions { case_sensitive: true, ..Default::default() };
+        let sensitive = CommandOptions {
+            case_sensitive: true,
+            ..Default::default()
+        };
         assert!(match_command("/ECHO hi", "echo", &sensitive).is_none());
         assert!(match_command("/echo hi", "echo", &sensitive).is_some());
     }

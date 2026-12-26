@@ -3,12 +3,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{accept_async, connect_async};
 
 use xybot::app::App;
@@ -17,7 +17,6 @@ use xybot::event::GroupMessageEvent;
 use xybot::message::Message;
 use xybot::onebot::action::Action;
 use xybot::{Api, Error, Result};
-
 
 async fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -62,23 +61,22 @@ async fn forward_event_triggers_typed_handler_and_reply_roundtrip() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
 
-
     let server = tokio::spawn(async move {
         let (stream, _peer) = listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
 
-
         ws.send(WsMessage::Text(group_event(42, "ping").to_string().into()))
             .await
             .unwrap();
-
 
         let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
             .await
             .expect("等待回复动作超时")
             .unwrap()
             .unwrap();
-        let WsMessage::Text(text) = frame else { panic!("期望文本帧") };
+        let WsMessage::Text(text) = frame else {
+            panic!("期望文本帧")
+        };
         let request: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(request["action"], "send_group_msg");
         assert_eq!(request["params"]["group_id"], 20_001);
@@ -91,7 +89,6 @@ async fn forward_event_triggers_typed_handler_and_reply_roundtrip() {
         assert_eq!(message_text, "pong");
         let echo = request["echo"].as_str().expect("echo 应存在").to_owned();
 
-
         ws.send(WsMessage::Text(
             json!({"status": "ok", "retcode": 0, "data": {"message_id": 777}, "echo": echo})
                 .to_string()
@@ -99,7 +96,6 @@ async fn forward_event_triggers_typed_handler_and_reply_roundtrip() {
         ))
         .await
         .unwrap();
-
 
         let _ = ws.next().await;
     });
@@ -164,13 +160,16 @@ async fn reverse_handshake_validates_headers_and_reuses_connection() {
         });
     let app_task = tokio::spawn(app);
 
-
     let url = format!("ws://127.0.0.1:{port}/onebot/v11/ws?access_token=secret");
     let mut connected = None;
     for _ in 0..50 {
         let mut request = url.as_str().into_client_request().unwrap();
-        request.headers_mut().insert("X-Self-ID", HeaderValue::from_static("10001"));
-        request.headers_mut().insert("X-Client-Role", HeaderValue::from_static("Universal"));
+        request
+            .headers_mut()
+            .insert("X-Self-ID", HeaderValue::from_static("10001"));
+        request
+            .headers_mut()
+            .insert("X-Client-Role", HeaderValue::from_static("Universal"));
         if let Ok(pair) = connect_async(request).await {
             connected = Some(pair.0);
             break;
@@ -179,11 +178,14 @@ async fn reverse_handshake_validates_headers_and_reuses_connection() {
     }
     let mut ws = connected.expect("反向 WebSocket 应能连接");
 
-
     {
         let mut request = url.as_str().into_client_request().unwrap();
-        request.headers_mut().insert("X-Self-ID", HeaderValue::from_static("10001"));
-        request.headers_mut().insert("X-Client-Role", HeaderValue::from_static("Universal"));
+        request
+            .headers_mut()
+            .insert("X-Self-ID", HeaderValue::from_static("10001"));
+        request
+            .headers_mut()
+            .insert("X-Client-Role", HeaderValue::from_static("Universal"));
         let error = connect_async(request).await.expect_err("重复会话应失败");
         match error {
             tokio_tungstenite::tungstenite::Error::Http(response) => {
@@ -195,7 +197,9 @@ async fn reverse_handshake_validates_headers_and_reuses_connection() {
 
     {
         let mut request = request_without_secret(port);
-        request.headers_mut().insert("X-Self-ID", HeaderValue::from_static("10001"));
+        request
+            .headers_mut()
+            .insert("X-Self-ID", HeaderValue::from_static("10001"));
         let error = connect_async(request).await.expect_err("缺少角色头应失败");
         match error {
             tokio_tungstenite::tungstenite::Error::Http(response) => {
@@ -210,8 +214,12 @@ async fn reverse_handshake_validates_headers_and_reuses_connection() {
             .as_str()
             .into_client_request()
             .unwrap();
-        request.headers_mut().insert("X-Self-ID", HeaderValue::from_static("10001"));
-        request.headers_mut().insert("X-Client-Role", HeaderValue::from_static("Universal"));
+        request
+            .headers_mut()
+            .insert("X-Self-ID", HeaderValue::from_static("10001"));
+        request
+            .headers_mut()
+            .insert("X-Client-Role", HeaderValue::from_static("Universal"));
         let error = connect_async(request).await.expect_err("错误令牌应失败");
         match error {
             tokio_tungstenite::tungstenite::Error::Http(response) => {
@@ -221,7 +229,6 @@ async fn reverse_handshake_validates_headers_and_reuses_connection() {
         }
     }
 
-
     ws.send(WsMessage::Text(group_event(9, "hi").to_string().into()))
         .await
         .unwrap();
@@ -230,7 +237,9 @@ async fn reverse_handshake_validates_headers_and_reuses_connection() {
         .expect("等待反向回复超时")
         .unwrap()
         .unwrap();
-    let WsMessage::Text(text) = frame else { panic!("期望文本帧") };
+    let WsMessage::Text(text) = frame else {
+        panic!("期望文本帧")
+    };
     let request: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(request["action"], "send_group_msg");
     assert_eq!(request["params"]["group_id"], 20_001);
@@ -260,7 +269,6 @@ fn request_without_secret(port: u16) -> tokio_tungstenite::tungstenite::http::Re
 
 #[tokio::test]
 async fn api_call_times_out_and_reports_not_connected() {
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -271,8 +279,10 @@ async fn api_call_times_out_and_reports_not_connected() {
     let (api, _events_rx): (Api, _) = Api::bind(config).await.unwrap();
     let action = Action::custom("get_status", json!({}));
     let error = api.call(action).await.unwrap_err();
-    assert!(matches!(error, Error::NotConnected | Error::ApiTimeout(_)), "实际: {error}");
-
+    assert!(
+        matches!(error, Error::NotConnected | Error::ApiTimeout(_)),
+        "实际: {error}"
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -293,7 +303,10 @@ async fn api_call_times_out_and_reports_not_connected() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let error = api.call(Action::custom("get_status", json!({}))).await.unwrap_err();
+    let error = api
+        .call(Action::custom("get_status", json!({})))
+        .await
+        .unwrap_err();
     assert!(matches!(error, Error::ApiTimeout(_)), "实际: {error}");
     let _ = server.await;
 }
@@ -306,7 +319,9 @@ async fn streamed_frames_are_collected_until_terminal_response() {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
         let frame = ws.next().await.unwrap().unwrap();
-        let WsMessage::Text(text) = frame else { panic!() };
+        let WsMessage::Text(text) = frame else {
+            panic!()
+        };
         let request: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(request["action"], "download_file_stream");
         let echo = request["echo"].as_str().unwrap().to_owned();
@@ -337,7 +352,10 @@ async fn streamed_frames_are_collected_until_terminal_response() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let mut stream = api
-        .request_stream(Action::custom("download_file_stream", json!({"file": "x"})), Default::default())
+        .request_stream(
+            Action::custom("download_file_stream", json!({"file": "x"})),
+            Default::default(),
+        )
         .await
         .unwrap();
     let first = stream.next().await.unwrap().unwrap();
@@ -347,7 +365,6 @@ async fn streamed_frames_are_collected_until_terminal_response() {
     assert!(stream.next().await.is_none(), "终止帧之后流应结束");
     let _ = server.await;
 }
-
 
 #[allow(dead_code)]
 fn _unused(_: Arc<()>, _: Result<()>) {}

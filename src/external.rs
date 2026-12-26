@@ -41,15 +41,19 @@ pub struct PluginVtable {
     pub context: *mut c_void,
     pub info: unsafe extern "C" fn(context: *mut c_void) -> *const c_char,
     pub default_config: Option<unsafe extern "C" fn(context: *mut c_void) -> *const c_char>,
-    pub on_load: Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
-    pub on_enable: Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
+    pub on_load:
+        Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
+    pub on_enable:
+        Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
     pub on_event: unsafe extern "C" fn(
         context: *mut c_void,
         bridge: *const HostBridge,
         event_json: *const c_char,
     ) -> i32,
-    pub on_disable: Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
-    pub on_unload: Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
+    pub on_disable:
+        Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
+    pub on_unload:
+        Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
     pub last_error: unsafe extern "C" fn(context: *mut c_void) -> *const c_char,
     pub destroy: Option<unsafe extern "C" fn(context: *mut c_void)>,
 }
@@ -131,7 +135,8 @@ impl PluginApi {
         A::decode(response)
     }
 
-    pub fn reply(&self, event: &EventEnvelope, message: impl Into<Message>) -> Result<i64> {        let message = MessagePayload::new(message, MessageFormat::Segments);
+    pub fn reply(&self, event: &EventEnvelope, message: impl Into<Message>) -> Result<i64> {
+        let message = MessagePayload::new(message, MessageFormat::Segments);
         let reply = match &event.event {
             Event::GroupMessage(message_event) => self.execute(SendGroupMsg {
                 group_id: message_event.group_id,
@@ -214,7 +219,9 @@ impl PluginApi {
         if message.contains('\0') {
             return;
         }
-        let Ok(text) = CString::new(message) else { return };
+        let Ok(text) = CString::new(message) else {
+            return;
+        };
         unsafe {
             let bridge = &*self.bridge;
             (bridge.log)(bridge.context, level, text.as_ptr());
@@ -280,9 +287,13 @@ impl PluginApi {
 
     pub fn data_file(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
-            return Err(Error::other("插件数据文件名必须是不含路径分隔符的单个文件名"));
+            return Err(Error::other(
+                "插件数据文件名必须是不含路径分隔符的单个文件名",
+            ));
         }
-        let directory = self.data_dir().ok_or_else(|| Error::other("插件数据目录不可用"))?;
+        let directory = self
+            .data_dir()
+            .ok_or_else(|| Error::other("插件数据目录不可用"))?;
         Ok(directory.join(name))
     }
 
@@ -330,10 +341,10 @@ unsafe fn state<'a>(context: *mut c_void) -> &'a ExportState {
 
 fn set_error(state: &ExportState, message: &str) {
     let cleaned = message.replace('\0', " ");
-    if let Ok(value) = CString::new(cleaned) {
-        if let Ok(mut guard) = state.last_error.lock() {
-            *guard = value;
-        }
+    if let Ok(value) = CString::new(cleaned)
+        && let Ok(mut guard) = state.last_error.lock()
+    {
+        *guard = value;
     }
 }
 
@@ -510,7 +521,12 @@ fn build_host_context(
         "settings": settings_json,
     });
     let paths_json = CString::new(paths.to_string()).unwrap_or_default();
-    HostContext { api, handle, name, paths_json }
+    HostContext {
+        api,
+        handle,
+        name,
+        paths_json,
+    }
 }
 
 unsafe extern "C" fn host_call(context: *mut c_void, request: *const c_char) -> *mut c_char {
@@ -641,7 +657,11 @@ impl Drop for LoadedPlugin {
 }
 
 impl LoadedPlugin {
-    pub unsafe fn from_vtable(vtable: *const PluginVtable, lib: Option<libloading::Library>) -> Result<Self> {
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe fn from_vtable(
+        vtable: *const PluginVtable,
+        lib: Option<libloading::Library>,
+    ) -> Result<Self> {
         if vtable.is_null() {
             return Err(Error::other("插件入口返回空 vtable"));
         }
@@ -683,22 +703,23 @@ impl LoadedPlugin {
                 .and_then(Value::as_i64)
                 .unwrap_or(100) as i32,
         };
-        let default_config = match table.default_config {
-            Some(get_default) => {
-                let ptr = get_default(table.context);
-                if ptr.is_null() {
-                    None
-                } else {
-                    let text = CStr::from_ptr(ptr)
-                        .to_str()
-                        .map_err(|_| Error::other("插件 default_config 不是 UTF-8"))?;
-                    Some(toml::from_str::<toml::Value>(text).map_err(|error| {
-                        Error::other(format!("插件默认配置解析失败: {error}"))
-                    })?)
+        let default_config =
+            match table.default_config {
+                Some(get_default) => {
+                    let ptr = get_default(table.context);
+                    if ptr.is_null() {
+                        None
+                    } else {
+                        let text = CStr::from_ptr(ptr)
+                            .to_str()
+                            .map_err(|_| Error::other("插件 default_config 不是 UTF-8"))?;
+                        Some(toml::from_str::<toml::Value>(text).map_err(|error| {
+                            Error::other(format!("插件默认配置解析失败: {error}"))
+                        })?)
+                    }
                 }
-            }
-            None => None,
-        };
+                None => None,
+            };
         Ok(Self {
             info,
             default_config,
@@ -721,7 +742,9 @@ impl LoadedPlugin {
         let serialize = self.serialize_handle();
         let host = build_host_context(api, handle, name, ctx);
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let _guard = serialize.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _guard = serialize
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             unsafe {
                 let vtable = &*(vtable_addr as *const PluginVtable);
                 let bridge = make_bridge(&host as *const HostContext);
@@ -742,8 +765,7 @@ impl LoadedPlugin {
         event: &crate::event::EventContext,
     ) -> anyhow::Result<()> {
         let raw = serde_json::to_string(event.raw())?;
-        let event_json = CString::new(raw)
-            .map_err(|_| anyhow::anyhow!("事件数据包含 NUL 字符"))?;
+        let event_json = CString::new(raw).map_err(|_| anyhow::anyhow!("事件数据包含 NUL 字符"))?;
         let vtable_addr = self.vtable as usize;
         let api = ctx.bot.raw().clone();
         let name = self.info.name.clone();
@@ -751,7 +773,9 @@ impl LoadedPlugin {
         let serialize = self.serialize_handle();
         let host = build_host_context(api, handle, name, ctx);
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let _guard = serialize.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _guard = serialize
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             unsafe {
                 let vtable = &*(vtable_addr as *const PluginVtable);
                 let bridge = make_bridge(&host as *const HostContext);
@@ -881,10 +905,10 @@ unsafe fn load_library(path: &Path) -> Result<Box<dyn Plugin>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::api::Api;
     use crate::config::Config;
     use crate::event::{EventContext, EventEnvelope};
-    use crate::api::Api;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static EVENTS_SEEN: AtomicUsize = AtomicUsize::new(0);
     static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -907,10 +931,10 @@ mod tests {
         }
 
         fn on_event(&self, api: &PluginApi, event: &EventEnvelope) -> anyhow::Result<()> {
-            if let Event::GroupMessage(message) = &event.event {
-                if message.text() == "boom" {
-                    return Err(anyhow::anyhow!("boom error"));
-                }
+            if let Event::GroupMessage(message) = &event.event
+                && message.text() == "boom"
+            {
+                return Err(anyhow::anyhow!("boom error"));
             }
             match api.call_raw("get_status", json!({})) {
                 Ok(_) => {}
@@ -996,7 +1020,10 @@ mod tests {
         let plugin = unsafe { LoadedPlugin::from_vtable(vtable, None) }.unwrap();
         assert_eq!(plugin.info().name, "abi-test");
         assert_eq!(plugin.info().priority, 42);
-        assert_eq!(plugin.default_config().unwrap()["greeting"].as_str(), Some("hi"));
+        assert_eq!(
+            plugin.default_config().unwrap()["greeting"].as_str(),
+            Some("hi")
+        );
 
         let (plugin_ctx, _) = test_contexts().await;
         let event_ctx = test_event_context("hello").await;

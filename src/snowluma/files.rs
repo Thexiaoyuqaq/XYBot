@@ -1,9 +1,9 @@
 use std::io;
 use std::path::Path;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::{json, Value};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -15,16 +15,12 @@ const UPLOAD_ACTION: &str = "upload_file_stream";
 const DEFAULT_UPLOAD_CHUNK_SIZE: usize = 64 * 1024;
 const MAX_UPLOAD_CHUNK_SIZE: usize = 1024 * 1024;
 
-
 #[derive(Debug, Clone)]
 pub struct UploadOptions {
-
     pub chunk_size: usize,
-
 
     pub stream_id: Option<String>,
     pub filename: Option<String>,
-
 
     pub expected_sha256: Option<String>,
 
@@ -46,7 +42,6 @@ impl Default for UploadOptions {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct UploadComplete {
     pub stream_id: String,
@@ -59,7 +54,6 @@ pub struct UploadComplete {
     pub sha256: String,
 }
 
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DownloadKind {
     #[default]
@@ -67,7 +61,6 @@ pub enum DownloadKind {
     Image,
     Record,
 }
-
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Download {
@@ -128,7 +121,6 @@ impl Download {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DownloadInfo {
     pub file_name: String,
@@ -137,7 +129,6 @@ pub struct DownloadInfo {
     pub chunk_size: u64,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadComplete {
     pub info: DownloadInfo,
@@ -145,7 +136,6 @@ pub struct DownloadComplete {
     pub total_bytes: u64,
     pub message: String,
 }
-
 
 pub async fn upload<R: AsyncRead + Unpin>(
     api: &Api,
@@ -226,7 +216,6 @@ pub async fn upload<R: AsyncRead + Unpin>(
     )
 }
 
-
 pub async fn upload_file(
     api: &Api,
     path: impl AsRef<Path>,
@@ -247,7 +236,6 @@ pub async fn upload_file(
     upload(api, source, metadata.len(), options).await
 }
 
-
 pub async fn download<W: AsyncWrite + Unpin>(
     api: &Api,
     request: Download,
@@ -256,7 +244,6 @@ pub async fn download<W: AsyncWrite + Unpin>(
 ) -> Result<DownloadComplete> {
     download_action(api, request.into_action()?, target, options).await
 }
-
 
 pub async fn download_file(
     api: &Api,
@@ -298,7 +285,7 @@ async fn download_action<W: AsyncWrite + Unpin>(
             _ => {
                 return Err(invalid_response(
                     "unexpected download frame type or data_type",
-                ))
+                ));
             }
         }
     }
@@ -560,10 +547,12 @@ mod tests {
             json!({"file_id": "media", "chunk_size": 2048})
         );
         assert!(Download::default().into_action().is_err());
-        assert!(Download::file("path")
-            .with_chunk_size(0)
-            .into_action()
-            .is_err());
+        assert!(
+            Download::file("path")
+                .with_chunk_size(0)
+                .into_action()
+                .is_err()
+        );
     }
 
     #[test]

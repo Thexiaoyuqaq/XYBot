@@ -3,7 +3,6 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiStatus {
     Ok,
@@ -14,7 +13,6 @@ pub enum ApiStatus {
 }
 
 impl ApiStatus {
-
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok)
     }
@@ -30,7 +28,6 @@ impl std::fmt::Display for ApiStatus {
         })
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub struct ApiResponse {
@@ -49,7 +46,6 @@ pub struct ApiResponse {
 }
 
 impl ApiResponse {
-
     pub fn parse(value: &Value) -> Result<Self> {
         let object = value
             .as_object()
@@ -63,8 +59,14 @@ impl ApiResponse {
 
         let raw_echo = object.get("echo").cloned();
         let echo = raw_echo.as_ref().and_then(Value::as_str).map(str::to_owned);
-        let wording = object.get("wording").and_then(Value::as_str).map(str::to_owned);
-        let message = object.get("message").and_then(Value::as_str).map(str::to_owned);
+        let wording = object
+            .get("wording")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let message = object
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let extra = object
             .iter()
             .filter(|(name, _)| !matches!(name.as_str(), "status" | "retcode" | "data" | "echo"))
@@ -83,16 +85,13 @@ impl ApiResponse {
         })
     }
 
-
     pub fn is_ok(&self) -> bool {
         self.status.is_ok() && self.retcode == 0
     }
 
-
     pub fn is_accepted(&self) -> bool {
         self.status == ApiStatus::Async && self.retcode == 1
     }
-
 
     pub fn into_data(self) -> Result<Value> {
         if self.is_ok() {
@@ -110,16 +109,20 @@ impl ApiResponse {
             )));
         }
 
-        let message = [self.wording.as_deref(), self.message.as_deref(), self.extra.get("msg").and_then(Value::as_str)]
-            .into_iter()
-            .flatten()
-            .find(|message| !message.trim().is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| match &self.data {
-                Value::Null => "协议端未返回错误说明".into(),
-                Value::String(message) => message.clone(),
-                data => data.to_string(),
-            });
+        let message = [
+            self.wording.as_deref(),
+            self.message.as_deref(),
+            self.extra.get("msg").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|message| !message.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| match &self.data {
+            Value::Null => "协议端未返回错误说明".into(),
+            Value::String(message) => message.clone(),
+            data => data.to_string(),
+        });
 
         Err(Error::ApiFailed {
             status: self.status,
@@ -127,7 +130,6 @@ impl ApiResponse {
             message,
         })
     }
-
 
     pub fn data_as<T: DeserializeOwned>(self) -> Result<T> {
         serde_json::from_value(self.into_data()?)
@@ -204,7 +206,10 @@ mod tests {
             let reply = ApiResponse::parse(&json!({"status": status, "retcode": 1})).unwrap();
             assert!(!reply.is_ok());
             assert!(reply.is_accepted());
-            assert!(matches!(reply.into_data(), Err(Error::ApiAccepted { retcode: 1 })));
+            assert!(matches!(
+                reply.into_data(),
+                Err(Error::ApiAccepted { retcode: 1 })
+            ));
         }
         let reply = ApiResponse::parse(&json!({"status": 0, "retcode": 0})).unwrap();
         assert_eq!(reply.into_data().unwrap(), Value::Null);
@@ -220,12 +225,18 @@ mod tests {
             json!({"status": "ok", "retcode": "0"}),
             json!({"status": "ok", "retcode": 4_294_967_296_i64}),
         ] {
-            assert!(matches!(ApiResponse::parse(&value), Err(Error::InvalidResponse(_))));
+            assert!(matches!(
+                ApiResponse::parse(&value),
+                Err(Error::InvalidResponse(_))
+            ));
         }
         let reply = ApiResponse::parse(&json!({"status": "other", "retcode": 0})).unwrap();
         assert_eq!(reply.status, ApiStatus::Unknown("other".into()));
         assert!(matches!(reply.into_data(), Err(Error::InvalidResponse(_))));
         let reply = ApiResponse::parse(&json!({"status": "ok", "retcode": 0, "data": {}})).unwrap();
-        assert!(matches!(reply.data_as::<Vec<Value>>(), Err(Error::InvalidResponse(_))));
+        assert!(matches!(
+            reply.data_as::<Vec<Value>>(),
+            Err(Error::InvalidResponse(_))
+        ));
     }
 }

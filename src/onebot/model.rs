@@ -1,11 +1,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::message::Message;
 use crate::Result;
+use crate::message::Message;
 
-use super::message::{parse_segments, Segment};
-
+use super::message::{Segment, parse_segments};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sender {
@@ -27,7 +26,6 @@ pub struct Sender {
 }
 
 impl Sender {
-
     pub fn display_name(&self) -> &str {
         if self.card.is_empty() {
             &self.nickname
@@ -36,17 +34,14 @@ impl Sender {
         }
     }
 
-
     pub fn is_owner(&self) -> bool {
         self.role.as_deref() == Some("owner")
     }
-
 
     pub fn is_admin(&self) -> bool {
         matches!(self.role.as_deref(), Some("owner") | Some("admin"))
     }
 }
-
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileInfo {
@@ -62,7 +57,6 @@ pub struct FileInfo {
     pub url: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HonorType {
@@ -74,7 +68,6 @@ pub enum HonorType {
 }
 
 impl HonorType {
-
     pub fn zh(&self) -> &'static str {
         match self {
             Self::Talkative => "龙王",
@@ -84,7 +77,6 @@ impl HonorType {
         }
     }
 }
-
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Anonymous {
@@ -96,7 +88,6 @@ pub struct Anonymous {
     pub flag: String,
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LoginInfo {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -105,7 +96,6 @@ pub struct LoginInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FriendInfo {
@@ -117,7 +107,6 @@ pub struct FriendInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrangerInfo {
@@ -133,7 +122,6 @@ pub struct StrangerInfo {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GroupInfo {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -146,7 +134,6 @@ pub struct GroupInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GroupMemberInfo {
@@ -179,7 +166,6 @@ pub struct GroupMemberInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupHonorInfo {
@@ -218,7 +204,6 @@ pub struct HonorMember {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MessageIdOut {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -227,9 +212,7 @@ pub struct MessageIdOut {
     pub extra: Map<String, Value>,
 }
 
-
 pub type MessageId = MessageIdOut;
-
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -239,7 +222,6 @@ pub enum MessageContent {
 }
 
 impl MessageContent {
-
     pub fn to_message(&self) -> Result<Message> {
         let segments = match self {
             Self::Segments(segments) => segments.clone(),
@@ -248,7 +230,6 @@ impl MessageContent {
         Ok(Message::from_segments(segments))
     }
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageInfo {
@@ -271,7 +252,6 @@ pub struct MessageInfo {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardMessageOut {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -282,7 +262,6 @@ pub struct ForwardMessageOut {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardMessageInfo {
     #[serde(alias = "message")]
@@ -290,7 +269,6 @@ pub struct ForwardMessageInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -311,7 +289,6 @@ pub struct ForwardedMessage {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileInfoLike {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -320,14 +297,17 @@ pub struct FileInfoLike {
     pub file_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub file_size: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusInfo {
@@ -340,7 +320,6 @@ pub struct StatusInfo {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VersionInfo {
     pub app_name: String,
@@ -351,14 +330,12 @@ pub struct VersionInfo {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityInfo {
     pub yes: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CookiesInfo {
@@ -367,7 +344,6 @@ pub struct CookiesInfo {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CsrfTokenInfo {
     #[serde(deserialize_with = "deserialize_i64")]
@@ -375,7 +351,6 @@ pub struct CsrfTokenInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredentialsInfo {
@@ -390,12 +365,10 @@ pub struct CredentialsInfo {
 }
 
 impl CredentialsInfo {
-
     pub fn csrf(&self) -> i64 {
         self.token.unwrap_or(self.csrf_token)
     }
 }
-
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileUploadInfo {
@@ -403,7 +376,6 @@ pub struct FileUploadInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupFileSystemInfo {
@@ -418,7 +390,6 @@ pub struct GroupFileSystemInfo {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupFiles {
@@ -457,7 +428,6 @@ pub struct FileUrl {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadedFile {
     pub file: String,
@@ -465,14 +435,12 @@ pub struct DownloadedFile {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageHistory {
     pub messages: Vec<MessageInfo>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupSystemMessage {
@@ -498,7 +466,6 @@ pub struct GroupSystemMessage {
     pub extra: Map<String, Value>,
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawData(pub Value);
 
@@ -507,7 +474,6 @@ impl RawData {
         &self.0
     }
 }
-
 
 pub fn message_segments(value: &Value) -> Vec<Segment> {
     parse_segments(value).unwrap_or_default()

@@ -1,13 +1,16 @@
-use serde::{de, Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
-
 
 pub use crate::event::EventEnvelope as IncomingEvent;
 
 pub(crate) fn required_tag<'a>(raw: &'a Value, field: &'static str) -> serde_json::Result<&'a str> {
-    let value = raw.get(field).ok_or_else(|| de::Error::missing_field(field))?;
+    let value = raw
+        .get(field)
+        .ok_or_else(|| de::Error::missing_field(field))?;
     value.as_str().ok_or_else(|| {
-        de::Error::custom(format_args!("OneBot event field `{field}` must be a string"))
+        de::Error::custom(format_args!(
+            "OneBot event field `{field}` must be a string"
+        ))
     })
 }
 
@@ -23,7 +26,10 @@ impl Integer {
         match self {
             Self::Number(value) => Ok(value),
             Self::String(value) => value.parse().map_err(|_| {
-                E::invalid_value(de::Unexpected::Str(&value), &"a signed 64-bit integer string")
+                E::invalid_value(
+                    de::Unexpected::Str(&value),
+                    &"a signed 64-bit integer string",
+                )
             }),
         }
     }
