@@ -1,0 +1,46 @@
+[connection]
+mode = "forward"
+url = "ws://127.0.0.1:3001/"
+token_location = "query"
+message_format = "segments"
+connect_timeout_ms = 10000
+write_timeout_ms = 10000
+heartbeat_interval_ms = 15000
+idle_timeout_ms = 45000
+max_message_bytes = 16777216
+
+[connection.reverse]
+bind = "127.0.0.1:3002"
+path = "/onebot/v11/ws"
+
+[connection.reconnect]
+enabled = true
+max_attempts = 0
+initial_delay_ms = 1000
+max_delay_ms = 30000
+stable_after_ms = 10000
+
+[api]
+timeout_ms = 30000
+max_concurrent = 32
+
+[events]
+queue_capacity = 128
+max_frame_bytes = 262144
+max_concurrent = 16
+handler_timeout_ms = 30000
+shutdown_grace_ms = 5000
+heartbeats = false
+
+[logging]
+level = "info"
+pretty = false
+
+[plugins]
+directory = "plugins"
+config_root = "config"
+data_root = "data"
+enable_all = true
+enabled = []
+disabled = []
+hook_timeout_ms = 10000

@@ -1,6 +1,9 @@
 /target/
-/config/
+/.env
+/config/Bot/xybot.toml
+/config/*
+!/config/Bot/
+/data/
+/plugins/
 /examples/plugin_template/target/
 /examples/plugin_template/Cargo.lock
-/.env
-/tools/
