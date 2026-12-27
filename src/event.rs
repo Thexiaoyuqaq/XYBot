@@ -563,6 +563,88 @@ fn message_raw_message(event: &Event) -> Option<&str> {
     }
 }
 
+#[derive(Default)]
+struct NameCaches {
+    groups: std::collections::HashMap<i64, Option<String>>,
+    users: std::collections::HashMap<i64, Option<String>>,
+    bot: Option<Option<String>>,
+}
+
+async fn resolve_group_name(
+    bus: &EventBus,
+    group_names: &mut std::collections::HashMap<i64, Option<String>>,
+    envelope: &EventEnvelope,
+    group_id: i64,
+) -> Option<String> {
+    if let Some(name) = envelope
+        .raw
+        .get("group_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return Some(name.to_owned());
+    }
+    if let Some(cached) = group_names.get(&group_id) {
+        return cached.clone();
+    }
+    let name = tokio::time::timeout(
+        Duration::from_secs(2),
+        bus.bot().get_group_info(group_id, false),
+    )
+    .await
+    .ok()
+    .and_then(|result| result.ok())
+    .map(|info| info.group_name.trim().to_owned())
+    .filter(|name| !name.is_empty());
+    group_names.insert(group_id, name.clone());
+    name
+}
+
+async fn resolve_names(
+    bus: &EventBus,
+    caches: &mut NameCaches,
+    envelope: &EventEnvelope,
+) -> log::EventNames {
+    let mut names = log::EventNames::default();
+    if let Some(group_id) = log::group_id(envelope) {
+        names.group_name = resolve_group_name(bus, &mut caches.groups, envelope, group_id).await;
+    }
+    for user_id in log::user_ids(envelope) {
+        let name = if let Some(cached) = caches.users.get(&user_id) {
+            cached.clone()
+        } else {
+            let resolved = tokio::time::timeout(
+                Duration::from_secs(2),
+                bus.bot().get_stranger_info(user_id, false),
+            )
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .map(|info| info.nickname.trim().to_owned())
+            .filter(|name| !name.is_empty());
+            caches.users.insert(user_id, resolved.clone());
+            resolved
+        };
+        names.users.insert(user_id, name);
+    }
+    if log::needs_bot_name(envelope) {
+        if let Some(cached) = &caches.bot {
+            names.bot_name = cached.clone();
+        } else {
+            let resolved = tokio::time::timeout(Duration::from_secs(2), bus.bot().get_login_info())
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .map(|info| info.nickname.trim().to_owned())
+                .filter(|name| !name.is_empty());
+            caches.bot = Some(resolved.clone());
+            names.bot_name = resolved;
+        }
+    }
+    names
+}
+
 pub struct EventWaiter {
     bus: EventBus,
     id: u64,
@@ -632,6 +714,7 @@ impl EventPump {
         let include_heartbeats = options.heartbeats;
 
         tokio::spawn(async move {
+            let mut caches = NameCaches::default();
             loop {
                 let raw = tokio::select! {
                     _ = cancel_for_loop.cancelled() => break,
@@ -651,8 +734,13 @@ impl EventPump {
                     continue;
                 }
                 if event_log {
-                    let line = log::format_envelope(&envelope);
-                    tracing::info!(target: "xybot::event", "{line}");
+                    let names = resolve_names(&bus, &mut caches, &envelope).await;
+                    let line = log::format_envelope(&envelope, &names);
+                    if envelope.event.kind() == EventKind::Heartbeat {
+                        tracing::debug!(target: "xybot::event", "{line}");
+                    } else {
+                        tracing::info!(target: "xybot::event", "{line}");
+                    }
                 }
                 let Ok(permit) = semaphore.clone().acquire_owned().await else {
                     break;

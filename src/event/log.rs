@@ -7,40 +7,75 @@ use crate::onebot::model::Sender;
 
 const MAX_CHARS: usize = 1000;
 
-pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
+#[derive(Debug, Default)]
+pub(crate) struct EventNames {
+    pub group_name: Option<String>,
+    pub users: std::collections::HashMap<i64, Option<String>>,
+    pub bot_name: Option<String>,
+}
+
+impl EventNames {
+    fn group(&self, group_id: i64) -> String {
+        match non_empty(self.group_name.as_deref()) {
+            Some(name) => format!("{name}({group_id})"),
+            None => format!("群({group_id})"),
+        }
+    }
+
+    fn user(&self, user_id: i64) -> String {
+        match self
+            .users
+            .get(&user_id)
+            .and_then(|name| name.as_deref())
+            .and_then(|name| non_empty(Some(name)))
+        {
+            Some(name) => format!("{name}({user_id})"),
+            None => user_id.to_string(),
+        }
+    }
+
+    fn bot(&self, self_id: i64) -> String {
+        match non_empty(self.bot_name.as_deref()) {
+            Some(name) => format!("{name}({self_id})"),
+            None => format!("账号 {self_id}"),
+        }
+    }
+}
+
+pub(crate) fn format_envelope(envelope: &EventEnvelope, names: &EventNames) -> String {
     let line = match &envelope.event {
         Event::PrivateMessage(message) => format!(
-            "[好友][消息] {} #{}: {}",
+            "[好友][消息] {} → {} (#{})",
             sender_label(&message.sender, message.user_id),
-            message.message_id,
-            message_content(&message.message)
+            message_content(&message.message),
+            message.message_id
         ),
         Event::GroupMessage(message) => format!(
-            "[群][消息] 群{} | {} #{}: {}",
-            message.group_id,
+            "[群聊][消息] {} | {} → {} (#{})",
+            names.group(message.group_id),
             sender_label(&message.sender, message.user_id),
-            message.message_id,
-            message_content(&message.message)
+            message_content(&message.message),
+            message.message_id
         ),
         Event::PrivateMessageSent(message) => {
             let target = message.target_id.unwrap_or(message.user_id);
             format!(
-                "[好友][消息] 自己({}) -> {} #{}: {}",
+                "[好友][消息] 自己({}) → {} | {} (#{})",
                 message.self_id,
-                target,
-                message.message_id,
-                message_content(&message.message)
+                names.user(target),
+                message_content(&message.message),
+                message.message_id
             )
         }
         Event::GroupMessageSent(message) => format!(
-            "[群][消息] 群{} | 自己({}) #{}: {}",
-            message.group_id,
-            message.self_id,
-            message.message_id,
-            message_content(&message.message)
+            "[群聊][消息] {} | {} → {} (#{})",
+            names.group(message.group_id),
+            names.bot(message.self_id),
+            message_content(&message.message),
+            message.message_id
         ),
         Event::FriendRequest(request) => {
-            let mut line = format!("[好友][请求] 申请人 {}", request.user_id);
+            let mut line = format!("[好友][请求] 申请人 {}", names.user(request.user_id));
             if let Some(sub_type) = non_empty(request.sub_type.as_deref()) {
                 line.push_str(&format!(" 类型: {sub_type}"));
             }
@@ -52,13 +87,13 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
         }
         Event::GroupRequest(request) => {
             let mut line = format!(
-                "[群][请求] 群{} 申请人 {} 类型: {}",
-                request.group_id,
-                request.user_id,
+                "[群聊][请求] {} 申请人 {} 类型: {}",
+                names.group(request.group_id),
+                names.user(request.user_id),
                 request.sub_type.as_str()
             );
             if let Some(invited_id) = request.invited_id {
-                line.push_str(&format!(" 被邀请人: {invited_id}"));
+                line.push_str(&format!(" 被邀请人: {}", names.user(invited_id)));
             }
             let comment = single_line(request.comment.trim());
             if !comment.is_empty() {
@@ -72,18 +107,20 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                 MemberChange::Left => "离开群聊",
             };
             let mut line = format!(
-                "[群][事件] 群{} 成员 {} {}",
-                event.group_id, event.user_id, action
+                "[群聊][事件] {} 成员 {} {}",
+                names.group(event.group_id),
+                names.user(event.user_id),
+                action
             );
             let sub_type = event.sub_type.trim();
             if !sub_type.is_empty() {
                 line.push_str(&format!("（{sub_type}）"));
             }
             if let Some(operator) = event.operator_id {
-                line.push_str(&format!(" 操作者: {operator}"));
+                line.push_str(&format!(" 操作者: {}", names.user(operator)));
             }
             if let Some(invitor) = event.invitor_id {
-                line.push_str(&format!(" 邀请人: {invitor}"));
+                line.push_str(&format!(" 邀请人: {}", names.user(invitor)));
             }
             if let Some(reason) = non_empty(event.reason.as_deref()) {
                 line.push_str(&format!(" 原因: {reason}"));
@@ -97,8 +134,11 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                 None => "管理员变更",
             };
             let mut line = format!(
-                "[群][事件] 群{} 成员 {} {}（{}）",
-                event.group_id, event.user_id, action, event.sub_type
+                "[群聊][事件] {} 成员 {} {}（{}）",
+                names.group(event.group_id),
+                names.user(event.user_id),
+                action,
+                event.sub_type
             );
             if let Some(reason) = non_empty(event.reason.as_deref()) {
                 line.push_str(&format!(" 原因: {reason}"));
@@ -106,8 +146,11 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
             line
         }
         Event::GroupUpload(event) => format!(
-            "[群][事件] 群{} 成员 {} 上传文件: {} ({} B)",
-            event.group_id, event.user_id, event.file.name, event.file.size
+            "[群聊][事件] {} 成员 {} 上传文件: {} ({} B)",
+            names.group(event.group_id),
+            names.user(event.user_id),
+            event.file.name,
+            event.file.size
         ),
         Event::GroupBan(event) => {
             if event.is_whole() {
@@ -117,8 +160,10 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                     "解除全员禁言"
                 };
                 let mut line = format!(
-                    "[群][事件] 群{} {}（操作者: {}）",
-                    event.group_id, action, event.operator_id
+                    "[群聊][事件] {} {}（操作者: {}）",
+                    names.group(event.group_id),
+                    action,
+                    names.user(event.operator_id)
                 );
                 if let Some(reason) = non_empty(event.reason.as_deref()) {
                     line.push_str(&format!(" 原因: {reason}"));
@@ -132,8 +177,11 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                     "被解除禁言".to_owned()
                 };
                 let mut line = format!(
-                    "[群][事件] 群{} 成员 {} {}（操作者: {}）",
-                    event.group_id, target, action, event.operator_id
+                    "[群聊][事件] {} 成员 {} {}（操作者: {}）",
+                    names.group(event.group_id),
+                    names.user(target),
+                    action,
+                    names.user(event.operator_id)
                 );
                 if let Some(reason) = non_empty(event.reason.as_deref()) {
                     line.push_str(&format!(" 原因: {reason}"));
@@ -146,8 +194,11 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                 let group = event.group_id.unwrap_or(0);
                 let operator = event.operator_id.unwrap_or(event.user_id);
                 let mut line = format!(
-                    "[群][事件] 群{} 成员 {} 的消息 {} 被 {} 撤回",
-                    group, event.user_id, event.message_id, operator
+                    "[群聊][事件] {} 成员 {} 的消息 {} 被 {} 撤回",
+                    names.group(group),
+                    names.user(event.user_id),
+                    event.message_id,
+                    names.user(operator)
                 );
                 if let Some(reason) = non_empty(event.reason.as_deref()) {
                     line.push_str(&format!(" 原因: {reason}"));
@@ -155,47 +206,57 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                 line
             }
             RecallScope::Friend => format!(
-                "[好友][事件] 成员 {} 撤回消息 #{}",
-                event.user_id, event.message_id
+                "[好友][事件] 成员 {} 撤回消息 (#{})",
+                names.user(event.user_id),
+                event.message_id
             ),
         },
-        Event::FriendAdd(event) => format!("[好友][事件] 新增好友 {}", event.user_id),
+        Event::FriendAdd(event) => format!("[好友][事件] 新增好友 {}", names.user(event.user_id)),
         Event::Poke(event) => {
             let suffix = non_empty(event.suffix.as_deref())
                 .map(|suffix| format!(" {suffix}"))
                 .unwrap_or_default();
             match event.group_id {
                 Some(group_id) => format!(
-                    "[群][事件] 群{} {} 戳了戳 {}{}",
-                    group_id, event.user_id, event.target_id, suffix
+                    "[群聊][事件] {} {} 戳了戳 {}{}",
+                    names.group(group_id),
+                    names.user(event.user_id),
+                    names.user(event.target_id),
+                    suffix
                 ),
                 None => format!(
                     "[好友][事件] {} 戳了戳 {}{}",
-                    event.user_id, event.target_id, suffix
+                    names.user(event.user_id),
+                    names.user(event.target_id),
+                    suffix
                 ),
             }
         }
         Event::LuckyKing(event) => format!(
-            "[群][事件] 群{} 红包运气王: {}（红包发送者: {}）",
-            event.group_id, event.target_id, event.user_id
+            "[群聊][事件] {} 红包运气王: {}（红包发送者: {}）",
+            names.group(event.group_id),
+            names.user(event.target_id),
+            names.user(event.user_id)
         ),
         Event::GroupHonor(event) => format!(
-            "[群][事件] 群{} 成员 {} 获得荣誉: {}（{}）",
-            event.group_id,
-            event.user_id,
+            "[群聊][事件] {} 成员 {} 获得荣誉: {}（{}）",
+            names.group(event.group_id),
+            names.user(event.user_id),
             event.honor_type.zh(),
             event.sub_type
         ),
         Event::GroupCard(event) => format!(
-            "[群][事件] 群{} 成员 {} 群名片: {} -> {}",
-            event.group_id,
-            event.user_id,
+            "[群聊][事件] {} 成员 {} 群名片: {} → {}",
+            names.group(event.group_id),
+            names.user(event.user_id),
             quoted_or_empty(&event.card_old),
             quoted_or_empty(&event.card_new)
         ),
         Event::GroupTitle(event) => format!(
-            "[群][事件] 群{} 成员 {} 头衔: {}",
-            event.group_id, event.user_id, event.title
+            "[群聊][事件] {} 成员 {} 头衔: {}",
+            names.group(event.group_id),
+            names.user(event.user_id),
+            event.title
         ),
         Event::Essence(event) => {
             let action = match event.sub_type.as_str() {
@@ -204,28 +265,39 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
                 _ => "精华消息变更",
             };
             format!(
-                "[群][事件] 群{} {}: 消息 {}（发送者: {} 操作者: {}）",
-                event.group_id, action, event.message_id, event.sender_id, event.operator_id
+                "[群聊][事件] {} {}: 消息 {}（发送者: {} 操作者: {}）",
+                names.group(event.group_id),
+                action,
+                event.message_id,
+                names.user(event.sender_id),
+                names.user(event.operator_id)
             )
         }
         Event::OfflineFile(event) => format!(
             "[好友][事件] 成员 {} 发送离线文件: {} ({} B)",
-            event.user_id, event.file.name, event.file.size
+            names.user(event.user_id),
+            event.file.name,
+            event.file.size
         ),
         Event::BotStatus(event) => {
             let status = match event.sub_type {
                 BotStatusSubType::Online => "上线",
                 BotStatusSubType::Offline => "下线",
             };
-            format!(
-                "[系统][状态] 账号 {} 用户 {} {}",
-                event.self_id, event.user_id, status
-            )
+            if event.user_id == event.self_id {
+                format!("[系统][状态] {} {status}", names.bot(event.self_id))
+            } else {
+                format!(
+                    "[系统][状态] {} 用户 {} {status}",
+                    names.bot(event.self_id),
+                    names.user(event.user_id)
+                )
+            }
         }
         Event::BotOffline(event) => {
-            let mut line = format!("[系统][状态] 账号 {} 离线", event.self_id);
+            let mut line = format!("[系统][状态] {} 离线", names.bot(event.self_id));
             if let Some(user_id) = event.user_id {
-                line.push_str(&format!(" 用户: {user_id}"));
+                line.push_str(&format!(" 用户: {}", names.user(user_id)));
             }
             if let Some(reason) = non_empty(event.reason.as_deref()) {
                 line.push_str(&format!(" 原因: {reason}"));
@@ -239,10 +311,14 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
             line
         }
         Event::Lifecycle(event) => {
-            format!("[系统][生命周期] 账号 {} {}", event.self_id, event.sub_type)
+            format!(
+                "[系统][生命周期] {} {}",
+                names.bot(event.self_id),
+                event.sub_type
+            )
         }
         Event::Heartbeat(event) => {
-            let mut line = format!("[系统][心跳] 账号 {}", event.self_id);
+            let mut line = format!("[系统][心跳] {}", names.bot(event.self_id));
             if let Some(interval) = event.interval {
                 line.push_str(&format!(" 间隔: {interval}ms"));
             }
@@ -255,6 +331,103 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope) -> String {
         ),
     };
     finish(line)
+}
+
+pub(crate) fn group_id(envelope: &EventEnvelope) -> Option<i64> {
+    match &envelope.event {
+        Event::GroupMessage(message) => Some(message.group_id),
+        Event::GroupMessageSent(message) => Some(message.group_id),
+        Event::GroupRequest(request) => Some(request.group_id),
+        Event::GroupMemberChange(event) => Some(event.group_id),
+        Event::GroupAdminChange(event) => Some(event.group_id),
+        Event::GroupUpload(event) => Some(event.group_id),
+        Event::GroupBan(event) => Some(event.group_id),
+        Event::MessageRecall(event) if event.scope == RecallScope::Group => event.group_id,
+        Event::Poke(event) => event.group_id,
+        Event::LuckyKing(event) => Some(event.group_id),
+        Event::GroupHonor(event) => Some(event.group_id),
+        Event::GroupCard(event) => Some(event.group_id),
+        Event::GroupTitle(event) => Some(event.group_id),
+        Event::Essence(event) => Some(event.group_id),
+        _ => None,
+    }
+}
+
+pub(crate) fn user_ids(envelope: &EventEnvelope) -> Vec<i64> {
+    let mut ids = Vec::new();
+    match &envelope.event {
+        Event::FriendRequest(event) => ids.push(event.user_id),
+        Event::GroupRequest(event) => {
+            ids.push(event.user_id);
+            if let Some(invited_id) = event.invited_id {
+                ids.push(invited_id);
+            }
+        }
+        Event::GroupMemberChange(event) => {
+            ids.push(event.user_id);
+            if let Some(operator) = event.operator_id {
+                ids.push(operator);
+            }
+            if let Some(invitor) = event.invitor_id {
+                ids.push(invitor);
+            }
+        }
+        Event::GroupAdminChange(event) => ids.push(event.user_id),
+        Event::GroupUpload(event) => ids.push(event.user_id),
+        Event::GroupBan(event) => {
+            if let Some(target) = event.user_id {
+                ids.push(target);
+            }
+            ids.push(event.operator_id);
+        }
+        Event::MessageRecall(event) => {
+            ids.push(event.user_id);
+            if let Some(operator) = event.operator_id {
+                ids.push(operator);
+            }
+        }
+        Event::FriendAdd(event) => ids.push(event.user_id),
+        Event::Poke(event) => {
+            ids.push(event.user_id);
+            ids.push(event.target_id);
+        }
+        Event::LuckyKing(event) => {
+            ids.push(event.user_id);
+            ids.push(event.target_id);
+        }
+        Event::GroupHonor(event) => ids.push(event.user_id),
+        Event::GroupCard(event) => ids.push(event.user_id),
+        Event::GroupTitle(event) => ids.push(event.user_id),
+        Event::Essence(event) => {
+            ids.push(event.sender_id);
+            ids.push(event.operator_id);
+        }
+        Event::OfflineFile(event) => ids.push(event.user_id),
+        Event::BotStatus(event) if event.user_id != event.self_id => ids.push(event.user_id),
+        Event::BotOffline(event) => {
+            if let Some(user_id) = event.user_id {
+                ids.push(user_id);
+            }
+        }
+        Event::PrivateMessageSent(event) => ids.push(event.target_id.unwrap_or(event.user_id)),
+        _ => {}
+    }
+    ids.retain(|id| *id > 0);
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+pub(crate) fn needs_bot_name(envelope: &EventEnvelope) -> bool {
+    matches!(
+        &envelope.event,
+        Event::BotStatus(_)
+            | Event::BotOffline(_)
+            | Event::Lifecycle(_)
+            | Event::Heartbeat(_)
+            | Event::GroupMessageSent(_)
+            | Event::PrivateMessageSent(_)
+    )
 }
 
 fn sender_label(sender: &Sender, fallback_id: i64) -> String {
@@ -431,6 +604,13 @@ mod tests {
         EventEnvelope::from_value(value).unwrap()
     }
 
+    fn group_names() -> EventNames {
+        EventNames {
+            group_name: Some("测试群".into()),
+            ..EventNames::default()
+        }
+    }
+
     #[test]
     fn formats_group_message_with_mentions_and_segments() {
         let event = envelope(json!({
@@ -452,8 +632,8 @@ mod tests {
             "sender": {"user_id": 200, "nickname": "小明", "card": "明"}
         }));
         assert_eq!(
-            format_envelope(&event),
-            "[群][消息] 群100 | 明(200) #42: @300 你好\\n世界[图片][回复:7]"
+            format_envelope(&event, &group_names()),
+            "[群聊][消息] 测试群(100) | 明(200) → @300 你好\\n世界[图片][回复:7] (#42)"
         );
     }
 
@@ -473,8 +653,8 @@ mod tests {
             "sender": {"user_id": 201, "nickname": "小红"}
         }));
         assert_eq!(
-            format_envelope(&event),
-            "[好友][消息] 小红(201) #9: [卡片:一起听歌]"
+            format_envelope(&event, &EventNames::default()),
+            "[好友][消息] 小红(201) → [卡片:一起听歌] (#9)"
         );
     }
 
@@ -490,9 +670,17 @@ mod tests {
             "user_id": 200,
             "operator_id": 201
         }));
+        let mut names = group_names();
+        names.users.insert(200, Some("小明".into()));
+        names.users.insert(201, Some("管理员".into()));
         assert_eq!(
-            format_envelope(&join),
-            "[群][事件] 群100 成员 200 加入群聊（approve） 操作者: 201"
+            format_envelope(&join, &names),
+            "[群聊][事件] 测试群(100) 成员 小明(200) 加入群聊（approve） 操作者: 管理员(201)"
+        );
+        assert_eq!(group_id(&join), Some(100));
+        assert_eq!(
+            format_envelope(&join, &EventNames::default()),
+            "[群聊][事件] 群(100) 成员 200 加入群聊（approve） 操作者: 201"
         );
 
         let recall = envelope(json!({
@@ -506,8 +694,8 @@ mod tests {
             "message_id": 77
         }));
         assert_eq!(
-            format_envelope(&recall),
-            "[群][事件] 群100 成员 200 的消息 77 被 201 撤回"
+            format_envelope(&recall, &names),
+            "[群聊][事件] 测试群(100) 成员 小明(200) 的消息 77 被 管理员(201) 撤回"
         );
 
         let friend_recall = envelope(json!({
@@ -519,8 +707,43 @@ mod tests {
             "message_id": 77
         }));
         assert_eq!(
-            format_envelope(&friend_recall),
-            "[好友][事件] 成员 200 撤回消息 #77"
+            format_envelope(&friend_recall, &names),
+            "[好友][事件] 成员 小明(200) 撤回消息 (#77)"
+        );
+        assert_eq!(group_id(&friend_recall), None);
+    }
+
+    #[test]
+    fn formats_friend_and_status_events_with_resolved_names() {
+        let friend = envelope(json!({
+            "time": 1,
+            "self_id": 10,
+            "post_type": "notice",
+            "notice_type": "friend_add",
+            "user_id": 300
+        }));
+        let mut names = EventNames::default();
+        names.users.insert(300, Some("小红".into()));
+        assert_eq!(
+            format_envelope(&friend, &names),
+            "[好友][事件] 新增好友 小红(300)"
+        );
+
+        let status = envelope(json!({
+            "time": 1,
+            "self_id": 10,
+            "post_type": "notice",
+            "notice_type": "bot_status",
+            "sub_type": "online",
+            "user_id": 10
+        }));
+        let names = EventNames {
+            bot_name: Some("测试机器人".into()),
+            ..EventNames::default()
+        };
+        assert_eq!(
+            format_envelope(&status, &names),
+            "[系统][状态] 测试机器人(10) 上线"
         );
     }
 
@@ -533,9 +756,13 @@ mod tests {
             "meta_event_type": "lifecycle",
             "sub_type": "connect"
         }));
+        let names = EventNames {
+            bot_name: Some("测试机器人".into()),
+            ..EventNames::default()
+        };
         assert_eq!(
-            format_envelope(&lifecycle),
-            "[系统][生命周期] 账号 10 connect"
+            format_envelope(&lifecycle, &names),
+            "[系统][生命周期] 测试机器人(10) connect"
         );
 
         let long = "a".repeat(MAX_CHARS + 20);
@@ -549,7 +776,7 @@ mod tests {
             "message": [{"type": "text", "data": {"text": long}}],
             "sender": {"user_id": 201, "nickname": "n"}
         }));
-        let line = format_envelope(&event);
+        let line = format_envelope(&event, &EventNames::default());
         assert_eq!(line.chars().count(), MAX_CHARS + 1);
         assert!(line.ends_with('…'));
     }

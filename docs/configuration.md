@@ -121,7 +121,7 @@ hook_timeout_ms = 10000
 | --- | --- | --- | --- |
 | `level` | 字符串 | `"info"` | `tracing` 过滤级别；可被 `XYBOT_LOG` 覆盖 |
 | `pretty` | 布尔 | `false` | 是否使用 `tracing-subscriber` 的 pretty 格式 |
-| `event_log` | 布尔 | `true` | 是否在控制台打印格式化事件日志（`[群][消息]`、`[群][事件]`、`[好友][消息]` 等），级别为 info，target 为 `xybot::event` |
+| `event_log` | 布尔 | `true` | 是否在控制台打印格式化事件日志（`[群聊][消息]`、`[群聊][事件]`、`[好友][消息]` 等），级别为 info（心跳为 debug），target 为 `xybot::event` |
 
 ## `[plugins]`
 
