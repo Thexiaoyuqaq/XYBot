@@ -36,6 +36,7 @@ fn forward_config(port: u16) -> Config {
     config.plugins.data_root = scratch.join("data").to_string_lossy().into_owned();
     config.api.timeout_ms = 2_000;
     config.events.handler_timeout_ms = 2_000;
+    config.logging.event_log = false;
     config
 }
 
