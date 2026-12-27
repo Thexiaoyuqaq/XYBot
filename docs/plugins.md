@@ -19,18 +19,20 @@
 
 - 插件配置：`<plugins.config_root>/<plugin_name>/config.toml`（默认 `config/<plugin_name>/config.toml`）
 - 插件数据：`<plugins.data_root>/<plugin_name>/`（默认 `data/<plugin_name>/`）
-- 加载插件时框架自动创建以上目录：`config.toml` 不存在时用插件的 `default_config()` 生成（未定义时为空文件）
-- 配置读取：先读取 `config/<plugin_name>/config.toml`，再用主配置中的 `[plugins.settings.<plugin_name>]` 覆盖同名顶层键
-- 即使插件被配置禁用，其配置与数据目录仍会被创建，但不会执行任何钩子
+- **框架不会自动生成插件配置文件**：`config.toml` 只有在你手动创建，或插件在 `on_load` 中主动调用 `api.config.save_default(&T::default())`（进程内插件：`ctx.config.save_default(&value).await?`）时才会存在
+- `save_default` 通过 `serde` 序列化类型化配置结构体为 TOML，并且仅在文件不存在时写入（`create_new`），已存在则返回 `false` 不覆盖
+- 加载插件时框架只自动创建 `data/<plugin_name>/` 数据目录
+- 配置读取：读取已存在的 `config/<plugin_name>/config.toml`（不存在视为空表），再用主配置中的 `[plugins.settings.<plugin_name>]` 覆盖同名顶层键
+- 即使插件被配置禁用，其数据目录仍会被创建，但不会执行任何钩子，也不会生成配置文件
 - 同一时间不允许两个插件使用相同 `name`
 
 ## 插件生命周期
 
 | 阶段 | 行为 |
 | --- | --- |
-| 扫描加载 | `load_plugins(directory)` 加载每个动态库，读取 `info` 与 `default_config`；加载失败或名称重复的插件被跳过并记录错误 |
+| 扫描加载 | `load_plugins(directory)` 加载每个动态库并读取 `info`；加载失败或名称重复的插件被跳过并记录错误 |
 | 排序 | 按 `PluginInfo.priority` 升序（数值小者先执行），同优先级保持注册顺序 |
-| 初始化 | 为所有已注册插件准备配置/数据目录；对启用的插件按顺序执行 `on_load` → `on_enable`；任一钩子失败或超时（`plugins.hook_timeout_ms`）则保持禁用 |
+| 初始化 | 为所有已注册插件创建 `data/<plugin_name>/` 并读取已有配置文件（与 `[plugins.settings.<name>]` 合并）；对启用的插件按顺序执行 `on_load` → `on_enable`；`on_load` 中可通过 `api.config.save_default` 在文件缺失时写入默认配置；任一钩子失败或超时（`plugins.hook_timeout_ms`）则保持禁用 |
 | 事件分发 | 每个事件按优先级顺序调用已启用插件的 `on_event`；单插件失败或超时仅记录日志 |
 | 关停 | 已启用插件执行 `on_disable`，随后所有插件执行 `on_unload` |
 
@@ -50,16 +52,15 @@ pub const ENTRY_SYMBOL: &[u8] = b"xybot_plugin_entry\0";
 pub const ABI_VERSION: u32 = 2;
 ```
 
-宿主通过 `libloading` 查找 `xybot_plugin_entry` 并调用，返回的 `*const PluginVtable` 必须非空且 `abi_version == 1`。
+宿主通过 `libloading` 查找 `xybot_plugin_entry` 并调用，返回的 `*const PluginVtable` 必须非空且 `abi_version == 2`。
 
 ### `PluginVtable`
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `abi_version` | `u32` | 必须为 `1` |
+| `abi_version` | `u32` | 必须为 `2` |
 | `context` | `*mut c_void` | 插件自有上下文指针，回传给所有回调 |
 | `info` | `fn(ctx) -> *const c_char` | 返回 JSON：`{"name","version","description","priority"}`，指针在插件存活期间有效 |
-| `default_config` | `Option<fn(ctx) -> *const c_char>` | 返回 TOML 文本（可空指针表示无默认配置） |
 | `on_load` / `on_enable` / `on_disable` / `on_unload` | `Option<fn(ctx, *const HostBridge) -> i32>` | 返回 `0` 成功，非 `0` 失败（错误文本由 `last_error` 取得） |
 | `on_event` | `fn(ctx, *const HostBridge, event_json: *const c_char) -> i32` | 事件原始 JSON 作为参数，返回同上 |
 | `last_error` | `fn(ctx) -> *const c_char` | 返回最近一次失败的错误文本（借用的 C 字符串） |
@@ -67,7 +68,7 @@ pub const ABI_VERSION: u32 = 2;
 
 ### `HostBridge`
 
-宿主在每次调用钩子时构造并传入：
+宿主为每个插件创建并持久传入（自首次钩子调用起有效，直到 `on_unload` 返回后释放）：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -76,7 +77,7 @@ pub const ABI_VERSION: u32 = 2;
 | `call` | `fn(ctx, request_json) -> *mut c_char` | 执行动作：请求 `{"action":"...","params":{...}}`；返回 JSON 信封字符串（调用方用 `free` 释放），传输层错误时返回 `{"status":"failed","retcode":-1,"wording":"..."}` |
 | `free` | `fn(ptr)` | 释放 `call` 返回的字符串 |
 | `log` | `fn(ctx, level, message)` | 写日志：`1` info、`2` warn、`3` debug、`4` error（其它按 info） |
-| `paths` | `fn(ctx) -> *const c_char` | 返回 JSON：`{"config_dir","config_path","data_dir","settings"}`，`settings` 为合并后的配置对象 |
+| `paths` | `fn(ctx) -> *const c_char` | 返回 JSON：`{"config_dir","config_path","data_dir","settings","plugin_count"}`，`settings` 为合并后的配置对象 |
 
 ## 编写插件
 
@@ -95,21 +96,40 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow = "1"
-toml = "0.8"
+serde = { version = "1", features = ["derive"] }
 xybot = { path = "../../" }
 ```
 
 ### `src/lib.rs`
 
 ```rust
+use std::sync::OnceLock;
+
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use xybot::event::{Event, EventEnvelope};
 use xybot::external::{ExternalPlugin, PluginApi};
 use xybot::message::Message;
 use xybot::plugin::PluginInfo;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct EchoConfig {
+    prefix: String,
+}
+
+impl Default for EchoConfig {
+    fn default() -> Self {
+        Self {
+            prefix: "!echo".into(),
+        }
+    }
+}
+
 #[derive(Default)]
-struct EchoPlugin;
+struct EchoPlugin {
+    config: OnceLock<EchoConfig>,
+}
 
 impl ExternalPlugin for EchoPlugin {
     fn info(&self) -> PluginInfo {
@@ -121,14 +141,30 @@ impl ExternalPlugin for EchoPlugin {
         }
     }
 
-    fn default_config(&self) -> Option<toml::Value> {
-        Some(toml::from_str("prefix = \"!echo\"").unwrap())
+    fn on_load(&self, api: &PluginApi) -> Result<()> {
+        api.config.save_default(&EchoConfig::default())?;
+        let config = api.config.load::<EchoConfig>()?;
+        let _ = self.config.set(config);
+        Ok(())
     }
 
     fn on_event(&self, api: &PluginApi, event: &EventEnvelope) -> Result<()> {
-        if let Event::GroupMessage(message) = &event.event {
-            if let Some(rest) = message.text().trim().strip_prefix("!echo ") {
-                api.quote(event, Message::from_text(rest.trim()))
+        let text = match &event.event {
+            Event::GroupMessage(message) => message.text(),
+            Event::PrivateMessage(message) => message.text(),
+            _ => return Ok(()),
+        };
+        let text = text.trim();
+        let prefix = self
+            .config
+            .get()
+            .map(|config| config.prefix.as_str())
+            .unwrap_or("!echo");
+        if let Some(rest) = text.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                api.message
+                    .quote(event, Message::from_text(rest))
                     .map_err(|error| anyhow::anyhow!(error))?;
             }
         }
@@ -164,7 +200,6 @@ cp examples/plugin_template/target/release/example_plugin.dll plugins/
 ```rust
 pub trait ExternalPlugin: Send + Sync + 'static {
     fn info(&self) -> PluginInfo;
-    fn default_config(&self) -> Option<toml::Value> { None }
     fn on_load(&self, api: &PluginApi) -> anyhow::Result<()> { Ok(()) }
     fn on_enable(&self, api: &PluginApi) -> anyhow::Result<()> { Ok(()) }
     fn on_event(&self, api: &PluginApi, event: &EventEnvelope) -> anyhow::Result<()> { Ok(()) }
@@ -175,24 +210,106 @@ pub trait ExternalPlugin: Send + Sync + 'static {
 
 ## `PluginApi`
 
-插件侧同步 API（通过宿主 `HostBridge` 转发）：
+`PluginApi` 按领域拆分为模块字段，不再把大量方法平铺在顶层：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `config` | `ConfigApi` | 读取/保存/初始化插件配置 |
+| `data` | `DataApi` | 读写插件数据目录内的文件 |
+| `group` | `GroupApi` | 群列表、群信息、成员、管理操作 |
+| `message` | `MessageApi` | 群聊/私聊发送、引用回复、撤回、获取消息 |
+| `friend` | `FriendApi` | 好友列表、资料、备注、删除、点赞 |
+| `account` | `AccountApi` | 登录号信息、在线状态、版本信息 |
+| `request` | `RequestApi` | 同意/拒绝好友请求与加群请求 |
+
+顶层辅助方法：
 
 | 方法 | 说明 |
 | --- | --- |
-| `execute(action: A: ApiAction) -> Result<A::Output>` | 执行类型化动作并解码响应（如 `SendGroupMsg`、`GetGroupInfo` 等 72 个动作） |
-| `call_raw(action, params) -> Result<Value>` | 调用任意动作并返回 `data` |
-| `call_response(action, params) -> Result<ApiResponse>` | 调用并返回完整回执信封（`xybot::onebot::response::ApiResponse::parse` 解析） |
-| `reply(event, message) -> Result<i64>` | 按事件会话自动回复（群聊/私聊） |
-| `quote(event, message) -> Result<i64>` | 引用当前消息回复（校验消息 ID 并拒绝重复引用） |
-| `approve(event) -> Result<()>` | 同意好友请求 / 加群请求 |
-| `reject(event, reason: Option<String>) -> Result<()>` | 拒绝好友请求 / 加群请求 |
-| `config_dir() -> Option<PathBuf>` / `config_path() -> Option<PathBuf>` / `data_dir() -> Option<PathBuf>` | 插件配置目录、配置文件路径、数据目录 |
-| `settings() -> Option<Value>` / `setting(key) -> Option<Value>` | 合并后的插件配置（JSON）及单个键 |
-| `data_file(name) -> Result<PathBuf>` | 数据目录下的文件路径；`name` 必须是单个文件名（不含 `/`、`\`、`.`、`..`） |
-| `read_data(name) -> Result<Option<Vec<u8>>>` / `write_data(name, bytes) -> Result<PathBuf>` | 同步读写数据文件（不存在返回 `None`；写入时自动建目录） |
-| `read_json::<T>(name) -> Result<Option<T>>` / `write_json(name, &value) -> Result<PathBuf>` | JSON 读写辅助 |
+| `execute<A: ApiAction>(action) -> Result<A::Output>` | 执行类型化动作并解码响应（72 个内置动作，如 `SendGroupMsg`、`GetGroupInfo`） |
+| `call_response(action: &str, params: Value) -> Result<ApiResponse>` | 调用任意动作并返回完整回执信封 |
+| `call_raw(action: &str, params: Value) -> Result<Value>` | 调用任意动作并返回 `data` |
 | `log_info` / `log_warn` / `log_debug` / `log_error` | 写入宿主日志（带插件名） |
 | `plugin_count() -> usize` | 当前已启用的插件数量 |
+
+### `api.config`（`ConfigApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `path() -> Option<PathBuf>` / `dir() -> Option<PathBuf>` | 配置文件路径与所在目录 |
+| `exists() -> bool` | 配置文件是否存在 |
+| `raw() -> Option<Value>` | 合并后的原始配置（JSON） |
+| `load::<T>() -> Result<T>` | 将合并配置反序列化为 `T`（要求 `T: DeserializeOwned + Default`；空配置返回 `T::default()`） |
+| `save(&T) -> Result<()>` | 将 `T` 序列化为 pretty TOML 并覆盖写入 `config/<name>/config.toml` |
+| `save_default(&T) -> Result<bool>` | 文件不存在时写入序列化后的默认配置并返回 `true`；已存在返回 `false` 不覆盖 |
+
+### `api.data`（`DataApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `dir() -> Option<PathBuf>` | 数据目录 |
+| `path(name) -> Result<PathBuf>` | 数据目录下的文件路径；`name` 必须是不含 `/`、`\`、`.`、`..` 的单个文件名 |
+| `exists(name) -> bool` | 数据文件是否存在 |
+| `read(name) -> Result<Option<Vec<u8>>>` / `write(name, bytes) -> Result<PathBuf>` | 二进制读写（不存在返回 `None`，写入自动建目录） |
+| `read_text(name) -> Result<Option<String>>` / `write_text(name, text) -> Result<PathBuf>` | UTF-8 文本读写 |
+| `read_json::<T>(name) -> Result<Option<T>>` / `write_json(name, &T) -> Result<PathBuf>` | JSON 读写 |
+| `remove(name) -> Result<bool>` | 删除数据文件（不存在返回 `false`） |
+
+### `api.group`（`GroupApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `list(no_cache) -> Result<Vec<GroupInfo>>` | 群列表 |
+| `info(group_id, no_cache) -> Result<GroupInfo>` | 群信息 |
+| `members(group_id, no_cache) -> Result<Vec<GroupMemberInfo>>` | 群成员列表 |
+| `member(group_id, user_id, no_cache) -> Result<GroupMemberInfo>` | 单个群成员信息 |
+| `member_optional(group_id, user_id, no_cache) -> Result<Option<GroupMemberInfo>>` | 群成员信息；成员不存在（retcode 1404 或空 data）返回 `Ok(None)` |
+| `is_admin(group_id, user_id) -> bool` | 是否为群主或管理员（查询失败返回 `false`） |
+| `kick(group_id, user_id, reject_add_request) -> Result<()>` | 踢出成员 |
+| `ban(group_id, user_id, duration) -> Result<()>` / `unban(group_id, user_id) -> Result<()>` | 禁言 / 解除禁言 |
+| `whole_ban(group_id, enable) -> Result<()>` | 全员禁言 |
+| `set_admin(group_id, user_id, enable) -> Result<()>` | 设置/取消管理员 |
+| `set_card(group_id, user_id, card) -> Result<()>` | 设置群名片 |
+| `leave(group_id, is_dismiss) -> Result<()>` | 退群 / 解散 |
+| `sign(group_id) -> Result<()>` | 群签到 |
+
+### `api.message`（`MessageApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `send_group(group_id, message) -> Result<i64>` / `send_private(user_id, message) -> Result<i64>` | 发送 `Message`（构造器 DSL，无手写 CQ 码），返回消息 ID |
+| `send_group_text(group_id, text) -> Result<i64>` / `send_private_text(user_id, text) -> Result<i64>` | 发送纯文本 |
+| `send_group_quoted(group_id, message, reply_to: Option<i64>) -> Result<i64>` / `send_private_quoted(...)` | 发送并引用指定消息（`None` 或非法 ID 时普通发送） |
+| `reply(event, message) -> Result<i64>` | 按事件会话自动回复（群聊/私聊） |
+| `quote(event, message) -> Result<i64>` | 引用当前消息回复（校验消息 ID 并拒绝重复引用） |
+| `recall(message_id) -> Result<()>` | 撤回消息 |
+| `get(message_id) -> Result<MessageInfo>` | 获取消息 |
+| `forward(id) -> Result<ForwardMessageInfo>` | 获取合并转发消息 |
+
+### `api.friend`（`FriendApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `list() -> Result<Vec<FriendInfo>>` | 好友列表 |
+| `info(user_id, no_cache) -> Result<StrangerInfo>` | 陌生人/好友资料 |
+| `remark(user_id, remark) -> Result<()>` | 设置好友备注 |
+| `delete(user_id, block: Option<bool>) -> Result<()>` | 删除好友，可选是否拉黑 |
+| `like(user_id, times) -> Result<()>` | 点赞 |
+
+### `api.account`（`AccountApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `login_info() -> Result<LoginInfo>` | 登录号信息 |
+| `status() -> Result<StatusInfo>` | 在线状态 |
+| `version() -> Result<VersionInfo>` | 协议端版本 |
+
+### `api.request`（`RequestApi`）
+
+| 方法 | 说明 |
+| --- | --- |
+| `approve_friend(flag, remark) -> Result<()>` / `reject_friend(flag) -> Result<()>` | 同意 / 拒绝好友请求 |
+| `approve_group(flag, sub_type) -> Result<()>` / `reject_group(flag, sub_type, reason) -> Result<()>` | 同意 / 拒绝加群请求 |
 
 `event` 参数为 `xybot::event::EventEnvelope`（含类型化 `event: Event` 与原始 `raw: Arc<Value>`），插件内可直接使用 `xybot` 的全部类型：`Message` 构造器、动作结构体、`ApiResponse` 等。
 
@@ -200,13 +317,28 @@ pub trait ExternalPlugin: Send + Sync + 'static {
 
 ## 进程内插件（嵌入用法）
 
-如果以库的形式嵌入 xybot（不依赖外部动态库），也可以直接实现异步 `Plugin` trait 并通过 `App::builder().plugin(instance)` 注册。它与外部插件共享同一 `PluginManager` 生命周期与目录约定，配置与数据通过 `PluginContext` 访问：
+如果以库的形式嵌入 xybot（不依赖外部动态库），也可以直接实现异步 `Plugin` trait 并通过 `App::builder().plugin(instance)` 注册。它与外部插件共享同一 `PluginManager` 生命周期与目录约定，配置与数据通过 `PluginContext` 的 `config` / `data` 模块访问：
 
 ```rust
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use xybot::event::EventContext;
 use xybot::message::Message;
 use xybot::plugin::{Plugin, PluginContext, PluginInfo};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct GreeterConfig {
+    template: String,
+}
+
+impl Default for GreeterConfig {
+    fn default() -> Self {
+        Self {
+            template: "欢迎 {user}".into(),
+        }
+    }
+}
 
 struct Greeter;
 
@@ -216,21 +348,18 @@ impl Plugin for Greeter {
         PluginInfo { name: "greeter".into(), version: "0.1.0".into(), description: String::new(), priority: 100 }
     }
 
-    fn default_config(&self) -> Option<toml::Value> {
-        Some(toml::from_str("template = \"欢迎 {user}\"").unwrap())
-    }
-
     async fn on_load(&self, ctx: &PluginContext) -> anyhow::Result<()> {
-        let _ = ctx.read_json::<serde_json::Value>("state.json").await?;
-        ctx.write_data("ready.txt", "ok").await?;
+        ctx.config.save_default(&GreeterConfig::default()).await?;
+        let _ = ctx.data.read_json::<serde_json::Value>("state.json").await?;
+        ctx.data.write_text("ready.txt", "ok").await?;
         Ok(())
     }
 
     async fn on_event(&self, ctx: &PluginContext, event: &EventContext) -> anyhow::Result<()> {
         if let xybot::Event::GroupMessage(message) = event.event() {
             if message.text().trim() == "hi" {
-                let template = ctx.setting_as::<String>("template").unwrap_or_else(|| "你好 {user}".into());
-                let text = template.replace("{user}", &message.user_id.to_string());
+                let config = ctx.config.load::<GreeterConfig>()?;
+                let text = config.template.replace("{user}", &message.user_id.to_string());
                 event.reply(Message::from_text(text)).await?;
             }
         }
@@ -239,7 +368,7 @@ impl Plugin for Greeter {
 }
 ```
 
-`Plugin` trait 方法：`info()`、`default_config()`、`on_load()`、`on_enable()`、`on_event(ctx, event_ctx)`、`on_disable()`、`on_unload()`（均为 `async`，`&self`）。
+`Plugin` trait 方法：`info()`、`on_load()`、`on_enable()`、`on_event(ctx, event_ctx)`、`on_disable()`、`on_unload()`（除 `info()` 外均为 `async`，`&self`）。
 
 `PluginContext` 字段与方法：
 
@@ -247,10 +376,27 @@ impl Plugin for Greeter {
 | --- | --- |
 | `bot` | `Bot` 门面 |
 | `state` | 插件间共享的 `StateMap`（`set` / `get::<T>` / `remove`） |
-| `settings` | 合并后的 `Option<toml::Value>` |
-| `config_dir` / `config_path` / `data_dir` | 路径，以及同名访问器方法 |
-| `setting(key)` / `setting_as::<T>(key)` | 读取配置键 |
-| `data_file(name)` / `read_data(name)` / `write_data(name, bytes)` | 数据文件辅助（同样拒绝路径穿越） |
-| `read_json::<T>(name)` / `write_json(name, value)` | JSON 读写辅助 |
+| `config` | 进程内 `ConfigApi`（见下表） |
+| `data` | 进程内 `DataApi`（见下表） |
+| `plugin_count` | 当前已启用的插件数量 |
+
+进程内 `ctx.config`（`xybot::plugin::ConfigApi`）：
+
+| 方法 | 说明 |
+| --- | --- |
+| `path() -> &Path` / `dir() -> Option<&Path>` / `exists() -> bool` / `raw() -> Option<&toml::Value>` | 配置文件路径、目录、存在性、合并后的原始配置 |
+| `load::<T>() -> Result<T>` | 反序列化合并配置为 `T`（空配置返回 `T::default()`） |
+| `save(&T).await -> Result<()>` | 序列化为 pretty TOML 并覆盖写入 |
+| `save_default(&T).await -> Result<bool>` | 文件不存在时写入默认配置；已存在返回 `false` 不覆盖 |
+
+进程内 `ctx.data`（`xybot::plugin::DataApi`）：
+
+| 方法 | 说明 |
+| --- | --- |
+| `dir() -> &Path` / `path(name) -> Result<PathBuf>` / `exists(name) -> bool` | 数据目录与文件路径（拒绝路径穿越） |
+| `read(name).await` / `write(name, bytes).await` | 异步二进制读写 |
+| `read_text(name).await` / `write_text(name, text).await` | 异步文本读写 |
+| `read_json::<T>(name).await` / `write_json(name, &T).await` | 异步 JSON 读写 |
+| `remove(name).await -> Result<bool>` | 删除数据文件 |
 
 `PluginManager`：`new(bot)`、`with_hook_timeout(d)`、`with_plugin_paths(config_root, data_root)`、`register(plugin)`、`initialize(&PluginsConfig).await`、`dispatch(&EventContext).await`、`subscribe(&EventBus)`、`shutdown().await`、`enabled_names()`、`is_enabled(name)`、`plugins()`。

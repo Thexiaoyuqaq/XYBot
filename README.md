@@ -7,7 +7,7 @@
 - **强类型事件**：OneBot v11 与 SnowLuma 扩展事件反序列化为 `Event` 枚举，保留完整原始帧
 - **类型化动作**：72 个 `ApiAction`（动作名 + 参数 + 响应类型 + 解码），任意扩展动作可走原始 JSON
 - **事件注册**：类型化订阅、按种类订阅、通配订阅、中间件、命令匹配、事件等待、处理器超时
-- **外部插件**：插件是位于 `plugins/` 的独立动态库，无内置插件；配置与数据目录自动创建
+- **外部插件**：插件是位于 `plugins/` 的独立动态库，无内置插件；`data/<name>/` 自动创建，配置文件由插件在 `on_load` 中调用 `api.config.save_default` 序列化默认配置按需生成（已存在不覆盖）
 - **SnowLuma 集成**：官方 SDK 2.4.2 的 230 个动作名目录（可生成校验）与文件流上传/下载辅助
 
 ## 文档
@@ -20,7 +20,7 @@
 | [事件](docs/events.md) | 事件类型与载荷字段、`EventBus` 注册、中间件、命令、等待 |
 | [消息构造](docs/messaging.md) | `Message` DSL、消息段、CQ 规则、合并转发 |
 | [API 与 Bot 门面](docs/api.md) | `Api` 调用层、类型化动作、`Bot` 方法、错误分类、流式响应 |
-| [外部插件](docs/plugins.md) | 插件 ABI、`ExternalPlugin`、`PluginApi`、配置与数据目录 |
+| [外部插件](docs/plugins.md) | 插件 ABI、`ExternalPlugin`、模块化 `PluginApi`（`config`/`data`/`group`/`message` 等）、配置与数据目录 |
 | [SnowLuma 集成](docs/snowluma.md) | 与官方 SDK 对应关系、反向 WebSocket、动作目录、文件流 |
 | [开发指南](docs/development.md) | 测试、动作目录生成、插件模板构建、项目布局 |
 
@@ -45,7 +45,7 @@ cargo run -- check             # 校验配置并显示连接信息
 ├─ config/
 │  ├─ Bot/xybot.toml            机器人主配置
 │  ├─ Bot/xybot.example.toml    配置模板
-│  └─ <plugin_name>/config.toml 插件配置（加载插件时自动创建）
+│  └─ <plugin_name>/config.toml 插件配置（由插件 on_load 中的 api.config.save_default 生成或手动创建，不存在则不会自动生成）
 ├─ data/
 │  └─ <plugin_name>/            插件数据目录（加载插件时自动创建）
 └─ plugins/

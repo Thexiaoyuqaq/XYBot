@@ -6,24 +6,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
 use crate::api::Api;
 use crate::error::{Error, Result};
-use crate::event::{Event, EventEnvelope, GroupRequestType as EventGroupRequestType};
-use crate::message::{Message, MessageFormat};
-use crate::onebot::action::{
-    Action, ApiAction, GroupRequestType, MessagePayload, SendGroupMsg, SendPrivateMsg,
-    SetFriendAddRequest, SetGroupAddRequest,
-};
+use crate::event::EventEnvelope;
+use crate::onebot::action::Action;
 use crate::onebot::response::ApiResponse;
 use crate::plugin::{Plugin, PluginInfo};
 
 pub const ABI_VERSION: u32 = 2;
 pub const ENTRY_SYMBOL: &[u8] = b"xybot_plugin_entry\0";
+
+mod api;
+pub use api::{
+    AccountApi, ConfigApi, DataApi, FriendApi, GroupApi, MessageApi, PluginApi, RequestApi,
+};
 
 #[repr(C)]
 pub struct HostBridge {
@@ -40,7 +39,6 @@ pub struct PluginVtable {
     pub abi_version: u32,
     pub context: *mut c_void,
     pub info: unsafe extern "C" fn(context: *mut c_void) -> *const c_char,
-    pub default_config: Option<unsafe extern "C" fn(context: *mut c_void) -> *const c_char>,
     pub on_load:
         Option<unsafe extern "C" fn(context: *mut c_void, bridge: *const HostBridge) -> i32>,
     pub on_enable:
@@ -63,10 +61,6 @@ pub type PluginEntry = unsafe extern "C" fn() -> *const PluginVtable;
 pub trait ExternalPlugin: Send + Sync + 'static {
     fn info(&self) -> PluginInfo;
 
-    fn default_config(&self) -> Option<toml::Value> {
-        None
-    }
-
     fn on_load(&self, _api: &PluginApi) -> anyhow::Result<()> {
         Ok(())
     }
@@ -88,260 +82,9 @@ pub trait ExternalPlugin: Send + Sync + 'static {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct PluginApi {
-    bridge: *const HostBridge,
-}
-
-unsafe impl Send for PluginApi {}
-unsafe impl Sync for PluginApi {}
-
-impl PluginApi {
-    unsafe fn from_bridge(bridge: *const HostBridge) -> Self {
-        Self { bridge }
-    }
-
-    fn request(&self, payload: &Value) -> Result<Value> {
-        let text = serde_json::to_string(payload)?;
-        let request = CString::new(text).map_err(|_| Error::other("请求包含 NUL 字符"))?;
-        unsafe {
-            let bridge = &*self.bridge;
-            if bridge.abi_version != ABI_VERSION {
-                return Err(Error::other("宿主 ABI 版本不匹配"));
-            }
-            let response = (bridge.call)(bridge.context, request.as_ptr());
-            if response.is_null() {
-                return Err(Error::other("宿主调用未返回响应"));
-            }
-            let text = match CStr::from_ptr(response).to_str() {
-                Ok(text) => text.to_owned(),
-                Err(_) => {
-                    (bridge.free)(response);
-                    return Err(Error::other("宿主响应不是 UTF-8"));
-                }
-            };
-            (bridge.free)(response);
-            serde_json::from_str(&text).map_err(Error::from)
-        }
-    }
-
-    pub fn call_response(&self, action: &str, params: Value) -> Result<ApiResponse> {
-        let response = self.request(&json!({ "action": action, "params": params }))?;
-        ApiResponse::parse(&response)
-    }
-
-    pub fn call_raw(&self, action: &str, params: Value) -> Result<Value> {
-        self.call_response(action, params)?.into_data()
-    }
-
-    pub fn execute<A: ApiAction>(&self, action: A) -> Result<A::Output> {
-        let response = self.call_response(A::NAME, action.params()?)?;
-        A::decode(response)
-    }
-
-    pub fn reply(&self, event: &EventEnvelope, message: impl Into<Message>) -> Result<i64> {
-        let message = MessagePayload::new(message, MessageFormat::Segments);
-        let reply = match &event.event {
-            Event::GroupMessage(message_event) => self.execute(SendGroupMsg {
-                group_id: message_event.group_id,
-                message,
-            })?,
-            Event::PrivateMessage(message_event) => self.execute(SendPrivateMsg {
-                user_id: message_event.user_id,
-                message,
-            })?,
-            _ => return Err(Error::NotMessage("reply")),
-        };
-        Ok(reply.message_id)
-    }
-
-    pub fn quote(&self, event: &EventEnvelope, message: impl Into<Message>) -> Result<i64> {
-        let message_id = match &event.event {
-            Event::GroupMessage(message_event) => message_event.message_id,
-            Event::PrivateMessage(message_event) => message_event.message_id,
-            _ => return Err(Error::NotMessage("quote")),
-        };
-        let quoted = message.into().quoted(message_id)?;
-        self.reply(event, quoted)
-    }
-
-    pub fn approve(&self, event: &EventEnvelope) -> Result<()> {
-        match &event.event {
-            Event::FriendRequest(request) => {
-                self.execute(SetFriendAddRequest {
-                    flag: request.flag.clone(),
-                    approve: true,
-                    remark: None,
-                })?;
-            }
-            Event::GroupRequest(request) => {
-                let sub_type = match &request.sub_type {
-                    EventGroupRequestType::Invite => Some(GroupRequestType::Invite),
-                    EventGroupRequestType::Apply => Some(GroupRequestType::Add),
-                    EventGroupRequestType::Unknown(_) => None,
-                };
-                self.execute(SetGroupAddRequest {
-                    flag: request.flag.clone(),
-                    sub_type,
-                    approve: true,
-                    reason: None,
-                })?;
-            }
-            _ => return Err(Error::NotRequest("approve")),
-        }
-        Ok(())
-    }
-
-    pub fn reject(&self, event: &EventEnvelope, reason: Option<String>) -> Result<()> {
-        match &event.event {
-            Event::FriendRequest(request) => {
-                self.execute(SetFriendAddRequest {
-                    flag: request.flag.clone(),
-                    approve: false,
-                    remark: None,
-                })?;
-            }
-            Event::GroupRequest(request) => {
-                let sub_type = match &request.sub_type {
-                    EventGroupRequestType::Invite => Some(GroupRequestType::Invite),
-                    EventGroupRequestType::Apply => Some(GroupRequestType::Add),
-                    EventGroupRequestType::Unknown(_) => None,
-                };
-                self.execute(SetGroupAddRequest {
-                    flag: request.flag.clone(),
-                    sub_type,
-                    approve: false,
-                    reason,
-                })?;
-            }
-            _ => return Err(Error::NotRequest("reject")),
-        }
-        Ok(())
-    }
-
-    fn log(&self, level: u32, message: &str) {
-        if message.contains('\0') {
-            return;
-        }
-        let Ok(text) = CString::new(message) else {
-            return;
-        };
-        unsafe {
-            let bridge = &*self.bridge;
-            (bridge.log)(bridge.context, level, text.as_ptr());
-        }
-    }
-
-    pub fn log_info(&self, message: &str) {
-        self.log(1, message);
-    }
-
-    pub fn log_warn(&self, message: &str) {
-        self.log(2, message);
-    }
-
-    pub fn log_debug(&self, message: &str) {
-        self.log(3, message);
-    }
-
-    pub fn log_error(&self, message: &str) {
-        self.log(4, message);
-    }
-
-    fn host_paths(&self) -> Option<Value> {
-        let text = unsafe {
-            let bridge = &*self.bridge;
-            let pointer = (bridge.paths)(bridge.context);
-            if pointer.is_null() {
-                return None;
-            }
-            CStr::from_ptr(pointer).to_str().ok()?.to_owned()
-        };
-        serde_json::from_str(&text).ok()
-    }
-
-    pub fn config_dir(&self) -> Option<PathBuf> {
-        self.host_paths()?
-            .get("config_dir")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-    }
-
-    pub fn config_path(&self) -> Option<PathBuf> {
-        self.host_paths()?
-            .get("config_path")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-    }
-
-    pub fn data_dir(&self) -> Option<PathBuf> {
-        self.host_paths()?
-            .get("data_dir")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-    }
-
-    pub fn settings(&self) -> Option<Value> {
-        self.host_paths()?.get("settings").cloned()
-    }
-
-    pub fn plugin_count(&self) -> usize {
-        self.host_paths()
-            .and_then(|value| value.get("plugin_count").and_then(Value::as_u64))
-            .unwrap_or(0) as usize
-    }
-
-    pub fn setting(&self, key: &str) -> Option<Value> {
-        self.settings()?.get(key).cloned()
-    }
-
-    pub fn data_file(&self, name: &str) -> Result<PathBuf> {
-        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
-            return Err(Error::other(
-                "插件数据文件名必须是不含路径分隔符的单个文件名",
-            ));
-        }
-        let directory = self
-            .data_dir()
-            .ok_or_else(|| Error::other("插件数据目录不可用"))?;
-        Ok(directory.join(name))
-    }
-
-    pub fn read_data(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let path = self.data_file(name)?;
-        match std::fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub fn write_data(&self, name: &str, bytes: impl AsRef<[u8]>) -> Result<PathBuf> {
-        let path = self.data_file(name)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, bytes)?;
-        Ok(path)
-    }
-
-    pub fn read_json<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
-        match self.read_data(name)? {
-            Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<PathBuf> {
-        let text = serde_json::to_string_pretty(value)?;
-        self.write_data(name, text)
-    }
-}
-
 struct ExportState {
     plugin: Box<dyn ExternalPlugin>,
     info_json: CString,
-    default_config: Option<CString>,
     last_error: Mutex<CString>,
 }
 
@@ -360,13 +103,6 @@ fn set_error(state: &ExportState, message: &str) {
 
 unsafe extern "C" fn export_info(context: *mut c_void) -> *const c_char {
     state(context).info_json.as_ptr()
-}
-
-unsafe extern "C" fn export_default_config(context: *mut c_void) -> *const c_char {
-    match &state(context).default_config {
-        Some(value) => value.as_ptr(),
-        None => std::ptr::null(),
-    }
 }
 
 fn run_bridge_hook<F>(context: *mut c_void, bridge: *const HostBridge, hook: F) -> i32
@@ -464,21 +200,15 @@ pub fn entry_for_plugin<P: ExternalPlugin>(plugin: P) -> *const PluginVtable {
         "priority": info.priority,
     }))
     .unwrap_or_else(|_| "{}".to_owned());
-    let default_config = plugin
-        .default_config()
-        .and_then(|value| toml::to_string_pretty(&value).ok())
-        .and_then(|text| CString::new(text).ok());
     let state = Box::into_raw(Box::new(ExportState {
         plugin,
         info_json: CString::new(info_json).unwrap_or_default(),
-        default_config,
         last_error: Mutex::new(CString::default()),
     })) as *mut c_void;
     let vtable = Box::leak(Box::new(PluginVtable {
         abi_version: ABI_VERSION,
         context: state,
         info: export_info,
-        default_config: Some(export_default_config),
         on_load: Some(export_on_load),
         on_enable: Some(export_on_enable),
         on_event: export_on_event,
@@ -520,14 +250,17 @@ fn build_host_context(
     ctx: &crate::plugin::PluginContext,
 ) -> HostContext {
     let settings = ctx
-        .settings
-        .clone()
+        .config
+        .raw()
+        .cloned()
         .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
     let settings_json = serde_json::to_value(settings).unwrap_or(Value::Null);
+    let config_path = ctx.config.path();
+    let config_dir = config_path.parent().unwrap_or(Path::new(""));
     let paths = json!({
-        "config_dir": ctx.config_dir.to_string_lossy(),
-        "config_path": ctx.config_path.to_string_lossy(),
-        "data_dir": ctx.data_dir.to_string_lossy(),
+        "config_dir": config_dir.to_string_lossy(),
+        "config_path": config_path.to_string_lossy(),
+        "data_dir": ctx.data.dir().to_string_lossy(),
         "settings": settings_json,
         "plugin_count": ctx.plugin_count,
     });
@@ -655,7 +388,6 @@ unsafe impl Sync for PersistentHost {}
 
 pub struct LoadedPlugin {
     info: PluginInfo,
-    default_config: Option<toml::Value>,
     vtable: *const PluginVtable,
     serialize: std::sync::Arc<std::sync::Mutex<()>>,
     host: std::sync::Mutex<Option<std::sync::Arc<PersistentHost>>>,
@@ -723,26 +455,8 @@ impl LoadedPlugin {
                 .and_then(Value::as_i64)
                 .unwrap_or(100) as i32,
         };
-        let default_config =
-            match table.default_config {
-                Some(get_default) => {
-                    let ptr = get_default(table.context);
-                    if ptr.is_null() {
-                        None
-                    } else {
-                        let text = CStr::from_ptr(ptr)
-                            .to_str()
-                            .map_err(|_| Error::other("插件 default_config 不是 UTF-8"))?;
-                        Some(toml::from_str::<toml::Value>(text).map_err(|error| {
-                            Error::other(format!("插件默认配置解析失败: {error}"))
-                        })?)
-                    }
-                }
-                None => None,
-            };
         Ok(Self {
             info,
-            default_config,
             vtable,
             serialize: std::sync::Arc::new(std::sync::Mutex::new(())),
             host: std::sync::Mutex::new(None),
@@ -861,10 +575,6 @@ impl Plugin for LoadedPlugin {
         self.info.clone()
     }
 
-    fn default_config(&self) -> Option<toml::Value> {
-        self.default_config.clone()
-    }
-
     async fn on_load(&self, ctx: &crate::plugin::PluginContext) -> anyhow::Result<()> {
         let hook = unsafe { (*self.vtable).on_load };
         self.invoke_bridge_hook(ctx, hook).await
@@ -958,7 +668,7 @@ mod tests {
     use super::*;
     use crate::api::Api;
     use crate::config::Config;
-    use crate::event::{EventContext, EventEnvelope};
+    use crate::event::{Event, EventContext, EventEnvelope};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static EVENTS_SEEN: AtomicUsize = AtomicUsize::new(0);
@@ -966,6 +676,11 @@ mod tests {
 
     #[derive(Default)]
     struct TestPlugin;
+
+    #[derive(serde::Serialize, serde::Deserialize, Default)]
+    struct TestConfig {
+        greeting: String,
+    }
 
     impl ExternalPlugin for TestPlugin {
         fn info(&self) -> PluginInfo {
@@ -977,8 +692,11 @@ mod tests {
             }
         }
 
-        fn default_config(&self) -> Option<toml::Value> {
-            Some(toml::from_str::<toml::Value>("greeting = \"hi\"").unwrap())
+        fn on_load(&self, api: &PluginApi) -> anyhow::Result<()> {
+            api.config.save_default(&TestConfig {
+                greeting: "hi".into(),
+            })?;
+            Ok(())
         }
 
         fn on_event(&self, api: &PluginApi, event: &EventEnvelope) -> anyhow::Result<()> {
@@ -993,12 +711,10 @@ mod tests {
                     *LAST_ERROR.lock().unwrap() = error.to_string();
                 }
             }
-            assert!(api.config_dir().is_some());
-            assert!(api.data_dir().is_some());
-            assert!(api.config_path().is_some());
-            assert_eq!(api.setting("greeting"), None);
-            assert!(api.data_file("note.txt").is_ok());
-            assert!(api.data_file("../escape").is_err());
+            assert!(api.config.path().is_some());
+            assert!(api.data.dir().is_some());
+            assert!(api.data.path("note.txt").is_ok());
+            assert!(api.data.path("../escape").is_err());
             api.log_info("test log");
             EVENTS_SEEN.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -1014,9 +730,16 @@ mod tests {
     }
 
     async fn test_contexts() -> (crate::plugin::PluginContext, EventContext) {
+        static CONFIG_SEQ: AtomicUsize = AtomicUsize::new(0);
         let config = test_config();
         let (api, _events) = Api::bind(config).await.unwrap();
         let bot = crate::bot::Bot::new(api);
+        let config_path = std::env::temp_dir().join(format!(
+            "xybot-external-test-{}-{}.toml",
+            std::process::id(),
+            CONFIG_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&config_path);
         let envelope = EventEnvelope::from_value(json!({
             "time": 1,
             "self_id": 1,
@@ -1035,10 +758,8 @@ mod tests {
         let plugin_ctx = crate::plugin::PluginContext {
             bot,
             state: std::sync::Arc::new(crate::plugin::StateMap::default()),
-            settings: None,
-            config_dir: PathBuf::from("config/abi-test"),
-            config_path: PathBuf::from("config/abi-test/config.toml"),
-            data_dir: PathBuf::from("data/abi-test"),
+            config: crate::plugin::ConfigApi::new(None, config_path),
+            data: crate::plugin::DataApi::new(PathBuf::from("data/abi-test")),
             plugin_count: 1,
         };
         (plugin_ctx, event_ctx)
@@ -1072,12 +793,18 @@ mod tests {
         let plugin = unsafe { LoadedPlugin::from_vtable(vtable, None) }.unwrap();
         assert_eq!(plugin.info().name, "abi-test");
         assert_eq!(plugin.info().priority, 42);
-        assert_eq!(
-            plugin.default_config().unwrap()["greeting"].as_str(),
-            Some("hi")
-        );
 
         let (plugin_ctx, _) = test_contexts().await;
+        plugin.on_load(&plugin_ctx).await.unwrap();
+        let path = plugin_ctx.config.path().to_path_buf();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("greeting"));
+        std::fs::write(&path, "greeting = \"changed\"\n").unwrap();
+        plugin.on_load(&plugin_ctx).await.unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("changed"));
+        let _ = std::fs::remove_file(&path);
+
         let event_ctx = test_event_context("hello").await;
         plugin.on_event(&plugin_ctx, &event_ctx).await.unwrap();
         assert_eq!(EVENTS_SEEN.load(Ordering::SeqCst), 1);

@@ -7,6 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::io::AsyncWriteExt;
 
 use crate::bot::Bot;
 use crate::config::PluginsConfig;
@@ -36,45 +37,117 @@ impl Default for PluginInfo {
 pub struct PluginContext {
     pub bot: Bot,
     pub state: Arc<StateMap>,
-    pub settings: Option<toml::Value>,
-    pub config_dir: PathBuf,
-    pub config_path: PathBuf,
-    pub data_dir: PathBuf,
+    pub config: ConfigApi,
+    pub data: DataApi,
     pub plugin_count: usize,
 }
 
-impl PluginContext {
-    pub fn setting(&self, key: &str) -> Option<&toml::Value> {
-        self.settings.as_ref()?.get(key)
+#[derive(Clone)]
+pub struct ConfigApi {
+    settings: Option<toml::Value>,
+    path: PathBuf,
+}
+
+impl ConfigApi {
+    #[cfg(test)]
+    pub(crate) fn new(settings: Option<toml::Value>, path: PathBuf) -> Self {
+        Self { settings, path }
     }
 
-    pub fn setting_as<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.setting(key)?.clone().try_into().ok()
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
-    pub fn config_dir(&self) -> &Path {
-        &self.config_dir
+    pub fn dir(&self) -> Option<&Path> {
+        self.path.parent()
     }
 
-    pub fn config_path(&self) -> &Path {
-        &self.config_path
+    pub fn exists(&self) -> bool {
+        self.path.exists()
     }
 
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
+    pub fn raw(&self) -> Option<&toml::Value> {
+        self.settings.as_ref()
     }
 
-    pub fn data_file(&self, name: &str) -> Result<PathBuf> {
+    pub fn load<T: DeserializeOwned + Default>(&self) -> Result<T> {
+        let Some(settings) = &self.settings else {
+            return Ok(T::default());
+        };
+        let value = serde_json::to_value(settings)?;
+        if value.is_null() || value.as_object().is_some_and(|object| object.is_empty()) {
+            return Ok(T::default());
+        }
+        serde_json::from_value(value)
+            .map_err(|error| Error::other(format!("插件配置解析失败: {error}")))
+    }
+
+    pub async fn save<T: Serialize>(&self, value: &T) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let text = toml::to_string_pretty(value)
+            .map_err(|error| Error::Config(format!("插件配置序列化失败: {error}")))?;
+        tokio::fs::write(&self.path, text).await?;
+        Ok(())
+    }
+
+    pub async fn save_default<T: Serialize>(&self, value: &T) -> Result<bool> {
+        if self.path.exists() {
+            return Ok(false);
+        }
+        if let Some(parent) = self.path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let text = toml::to_string_pretty(value)
+            .map_err(|error| Error::Config(format!("插件配置序列化失败: {error}")))?;
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.path)
+            .await
+        {
+            Ok(mut file) => {
+                file.write_all(text.as_bytes()).await?;
+                file.flush().await?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DataApi {
+    dir: PathBuf,
+}
+
+impl DataApi {
+    #[cfg(test)]
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn path(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
             return Err(Error::other(
                 "插件数据文件名必须是不含路径分隔符的单个文件名",
             ));
         }
-        Ok(self.data_dir.join(name))
+        Ok(self.dir.join(name))
     }
 
-    pub async fn read_data(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let path = self.data_file(name)?;
+    pub fn exists(&self, name: &str) -> bool {
+        self.path(name).is_ok_and(|path| path.exists())
+    }
+
+    pub async fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.path(name)?;
         match tokio::fs::read(&path).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -82,8 +155,8 @@ impl PluginContext {
         }
     }
 
-    pub async fn write_data(&self, name: &str, bytes: impl AsRef<[u8]>) -> Result<PathBuf> {
-        let path = self.data_file(name)?;
+    pub async fn write(&self, name: &str, bytes: impl AsRef<[u8]>) -> Result<PathBuf> {
+        let path = self.path(name)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -91,19 +164,38 @@ impl PluginContext {
         Ok(path)
     }
 
+    pub async fn read_text(&self, name: &str) -> Result<Option<String>> {
+        match self.read(name).await? {
+            Some(bytes) => Ok(Some(
+                String::from_utf8(bytes).map_err(|_| Error::other("插件数据文件不是有效 UTF-8"))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn write_text(&self, name: &str, text: &str) -> Result<PathBuf> {
+        self.write(name, text).await
+    }
+
     pub async fn read_json<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
-        match self.read_data(name).await? {
-            Some(bytes) => {
-                let value = serde_json::from_slice(&bytes)?;
-                Ok(Some(value))
-            }
+        match self.read(name).await? {
+            Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             None => Ok(None),
         }
     }
 
     pub async fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<PathBuf> {
         let text = serde_json::to_string_pretty(value)?;
-        self.write_data(name, text).await
+        self.write(name, text).await
+    }
+
+    pub async fn remove(&self, name: &str) -> Result<bool> {
+        let path = self.path(name)?;
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -139,10 +231,6 @@ impl StateMap {
 #[async_trait]
 pub trait Plugin: Send + Sync {
     fn info(&self) -> PluginInfo;
-
-    fn default_config(&self) -> Option<toml::Value> {
-        None
-    }
 
     async fn on_load(&self, _ctx: &PluginContext) -> anyhow::Result<()> {
         Ok(())
@@ -232,10 +320,13 @@ impl PluginManager {
         PluginContext {
             bot: self.bot.clone(),
             state: self.state.clone(),
-            settings: slot.settings.clone(),
-            config_dir: slot.config_dir.clone(),
-            config_path: slot.config_path.clone(),
-            data_dir: slot.data_dir.clone(),
+            config: ConfigApi {
+                settings: slot.settings.clone(),
+                path: slot.config_path.clone(),
+            },
+            data: DataApi {
+                dir: slot.data_dir.clone(),
+            },
             plugin_count: self.slots.iter().filter(|slot| slot.enabled).count(),
         }
     }
@@ -251,26 +342,6 @@ impl PluginManager {
         }
     }
 
-    async fn prepare_storage(
-        &self,
-        index: usize,
-        config_dir: &Path,
-        data_dir: &Path,
-        config_path: &Path,
-    ) -> Result<()> {
-        tokio::fs::create_dir_all(config_dir).await?;
-        tokio::fs::create_dir_all(data_dir).await?;
-        if !config_path.exists() {
-            let text = match self.slots[index].plugin.default_config() {
-                Some(value) => toml::to_string_pretty(&value)
-                    .map_err(|error| Error::Config(format!("插件默认配置序列化失败: {error}")))?,
-                None => String::new(),
-            };
-            tokio::fs::write(config_path, text).await?;
-        }
-        Ok(())
-    }
-
     pub async fn initialize(&mut self, cfg: &PluginsConfig) {
         self.slots.sort_by_key(|slot| (slot.info.priority, 0i32));
 
@@ -280,11 +351,8 @@ impl PluginManager {
             let data_dir = self.data_root.join(&name);
             let config_path = config_dir.join("config.toml");
 
-            if let Err(error) = self
-                .prepare_storage(index, &config_dir, &data_dir, &config_path)
-                .await
-            {
-                tracing::error!(%name, %error, "初始化插件配置/数据目录失败");
+            if let Err(error) = tokio::fs::create_dir_all(&data_dir).await {
+                tracing::error!(%name, %error, "初始化插件数据目录失败");
                 continue;
             }
 
@@ -297,6 +365,7 @@ impl PluginManager {
                         continue;
                     }
                 },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
                 Err(error) => {
                     tracing::error!(%name, path = %config_path.display(), %error, "读取插件配置文件失败");
                     continue;
@@ -450,6 +519,22 @@ mod tests {
     use crate::config::Config;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct DirConfig {
+        message: String,
+        count: i64,
+    }
+
+    impl Default for DirConfig {
+        fn default() -> Self {
+            Self {
+                message: "hello".into(),
+                count: 3,
+            }
+        }
+    }
+
     struct DirPlugin {
         load_called: AtomicBool,
         seen_count: Arc<std::sync::Mutex<Option<i64>>>,
@@ -475,26 +560,21 @@ mod tests {
             }
         }
 
-        fn default_config(&self) -> Option<toml::Value> {
-            Some(toml::from_str::<toml::Value>("message = \"hello\"\ncount = 3\n").unwrap())
-        }
-
         async fn on_load(&self, ctx: &PluginContext) -> anyhow::Result<()> {
-            assert!(ctx.config_path().exists());
-            assert!(ctx.data_dir().is_dir());
-            assert_eq!(
-                ctx.setting("message").and_then(|v| v.as_str()),
-                Some("hello")
-            );
-            *self.seen_count.lock().unwrap() = ctx.setting_as::<i64>("count");
-            ctx.write_data("note.txt", "hello").await?;
-            assert_eq!(ctx.read_data("note.txt").await?, Some(b"hello".to_vec()));
-            ctx.write_json("state.json", &serde_json::json!({"ok": true}))
+            ctx.config.save_default(&DirConfig::default()).await?;
+            assert!(ctx.config.path().exists());
+            assert!(ctx.data.dir().is_dir());
+            let config = ctx.config.load::<DirConfig>()?;
+            *self.seen_count.lock().unwrap() = Some(config.count);
+            ctx.data.write("note.txt", "hello").await?;
+            assert_eq!(ctx.data.read("note.txt").await?, Some(b"hello".to_vec()));
+            ctx.data
+                .write_json("state.json", &serde_json::json!({"ok": true}))
                 .await?;
-            let parsed: Option<serde_json::Value> = ctx.read_json("state.json").await?;
+            let parsed: Option<serde_json::Value> = ctx.data.read_json("state.json").await?;
             assert_eq!(parsed.unwrap()["ok"], true);
-            assert!(ctx.data_file("../escape").is_err());
-            assert!(ctx.read_data("missing.txt").await?.is_none());
+            assert!(ctx.data.path("../escape").is_err());
+            assert!(ctx.data.read("missing.txt").await?.is_none());
             self.load_called.store(true, Ordering::SeqCst);
             Ok(())
         }
@@ -560,7 +640,7 @@ mod tests {
         manager.initialize(&cfg).await;
         assert!(!manager.is_enabled("dir-test"));
         assert!(seen_count.lock().unwrap().is_none());
-        assert!(config_root.join("dir-test").join("config.toml").exists());
+        assert!(!config_root.join("dir-test").join("config.toml").exists());
         assert!(data_root.join("dir-test").is_dir());
         let _ = std::fs::remove_dir_all(&root);
     }

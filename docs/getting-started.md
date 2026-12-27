@@ -71,7 +71,7 @@ API 超时: 30000ms  并发上限: 32
 ├─ config/
 │  ├─ Bot/xybot.toml            机器人主配置
 │  ├─ Bot/xybot.example.toml    配置模板（init --template 使用）
-│  └─ <plugin_name>/config.toml 插件配置（加载插件时自动创建）
+│  └─ <plugin_name>/config.toml 插件配置（由插件 on_load 调用 api.config.save_default 写入，已存在不覆盖）
 ├─ data/
 │  └─ <plugin_name>/            插件数据目录（加载插件时自动创建）
 └─ plugins/
@@ -80,7 +80,7 @@ API 超时: 30000ms  并发上限: 32
 ```
 
 - 框架**不内置任何插件实现**；所有插件都来自运行目录的 `plugins/`。
-- `plugins/`、`config/<name>/`、`data/<name>/` 会在启动/加载插件时自动创建。
+- `plugins/` 与 `data/<name>/` 会在启动/加载插件时自动创建；`config/<name>/config.toml` 不会自动生成，由插件在 `on_load` 中调用 `api.config.save_default` 序列化写入默认配置（文件已存在则不覆盖）或用户手动创建。
 - 加载规则：`plugins/` 下扩展名为当前平台动态库后缀（Windows `dll`、Linux `so`、macOS `dylib`）的文件；若为子目录，则取其中排序后的第一个动态库文件。
 
 ## 下一步

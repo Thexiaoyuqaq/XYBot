@@ -163,6 +163,8 @@ pub struct GroupMemberInfo {
     #[serde(default, deserialize_with = "deserialize_optional_i64")]
     pub title_expire_time: Option<i64>,
     pub card_changeable: Option<bool>,
+    #[serde(default)]
+    pub is_robot: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
