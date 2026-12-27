@@ -92,7 +92,7 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope, names: &EventNames) -> S
                 names.user(request.user_id),
                 request.sub_type.as_str()
             );
-            if let Some(invited_id) = request.invited_id {
+            if let Some(invited_id) = request.invited_id.filter(|id| *id > 0) {
                 line.push_str(&format!(" 被邀请人: {}", names.user(invited_id)));
             }
             let comment = single_line(request.comment.trim());
@@ -116,10 +116,19 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope, names: &EventNames) -> S
             if !sub_type.is_empty() {
                 line.push_str(&format!("（{sub_type}）"));
             }
-            if let Some(operator) = event.operator_id {
-                line.push_str(&format!(" 操作者: {}", names.user(operator)));
+            let operator_label = match event.change {
+                MemberChange::Joined => "管理员",
+                MemberChange::Left => "操作者",
+            };
+            let skip_operator = event.change == MemberChange::Left
+                && sub_type.eq_ignore_ascii_case("leave")
+                && event.operator_id == Some(event.user_id);
+            if !skip_operator && let Some(operator) = event.operator_id {
+                line.push_str(&format!(" {operator_label}: {}", names.user(operator)));
             }
-            if let Some(invitor) = event.invitor_id {
+            if let Some(invitor) = event.invitor_id.filter(|id| *id > 0)
+                && Some(invitor) != event.operator_id
+            {
                 line.push_str(&format!(" 邀请人: {}", names.user(invitor)));
             }
             if let Some(reason) = non_empty(event.reason.as_deref()) {
@@ -668,19 +677,20 @@ mod tests {
             "sub_type": "approve",
             "group_id": 100,
             "user_id": 200,
-            "operator_id": 201
+            "operator_id": 201,
+            "invitor_id": 0
         }));
         let mut names = group_names();
         names.users.insert(200, Some("小明".into()));
-        names.users.insert(201, Some("管理员".into()));
+        names.users.insert(201, Some("群管".into()));
         assert_eq!(
             format_envelope(&join, &names),
-            "[群聊][事件] 测试群(100) 成员 小明(200) 加入群聊（approve） 操作者: 管理员(201)"
+            "[群聊][事件] 测试群(100) 成员 小明(200) 加入群聊（approve） 管理员: 群管(201)"
         );
         assert_eq!(group_id(&join), Some(100));
         assert_eq!(
             format_envelope(&join, &EventNames::default()),
-            "[群聊][事件] 群(100) 成员 200 加入群聊（approve） 操作者: 201"
+            "[群聊][事件] 群(100) 成员 200 加入群聊（approve） 管理员: 201"
         );
 
         let recall = envelope(json!({
@@ -695,7 +705,7 @@ mod tests {
         }));
         assert_eq!(
             format_envelope(&recall, &names),
-            "[群聊][事件] 测试群(100) 成员 小明(200) 的消息 77 被 管理员(201) 撤回"
+            "[群聊][事件] 测试群(100) 成员 小明(200) 的消息 77 被 群管(201) 撤回"
         );
 
         let friend_recall = envelope(json!({
@@ -711,6 +721,22 @@ mod tests {
             "[好友][事件] 成员 小明(200) 撤回消息 (#77)"
         );
         assert_eq!(group_id(&friend_recall), None);
+
+        let invited = envelope(json!({
+            "time": 1,
+            "self_id": 10,
+            "post_type": "notice",
+            "notice_type": "group_increase",
+            "sub_type": "invite",
+            "group_id": 100,
+            "user_id": 200,
+            "operator_id": 201,
+            "invitor_id": 0
+        }));
+        assert_eq!(
+            format_envelope(&invited, &names),
+            "[群聊][事件] 测试群(100) 成员 小明(200) 加入群聊（invite） 管理员: 群管(201)"
+        );
     }
 
     #[test]

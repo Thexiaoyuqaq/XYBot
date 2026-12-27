@@ -468,7 +468,7 @@ pub struct GroupMemberChangeEvent {
     #[serde(default, deserialize_with = "deserialize_optional_nonzero_id")]
     pub operator_id: Option<i64>,
 
-    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    #[serde(default, deserialize_with = "deserialize_optional_nonzero_id")]
     pub invitor_id: Option<i64>,
     pub invitor_status: Option<GroupIdentityStatus>,
     #[serde(rename = "notice_type")]
