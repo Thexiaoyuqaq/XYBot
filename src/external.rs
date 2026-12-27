@@ -22,7 +22,7 @@ use crate::onebot::action::{
 use crate::onebot::response::ApiResponse;
 use crate::plugin::{Plugin, PluginInfo};
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 pub const ENTRY_SYMBOL: &[u8] = b"xybot_plugin_entry\0";
 
 #[repr(C)]
@@ -88,9 +88,13 @@ pub trait ExternalPlugin: Send + Sync + 'static {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct PluginApi {
     bridge: *const HostBridge,
 }
+
+unsafe impl Send for PluginApi {}
+unsafe impl Sync for PluginApi {}
 
 impl PluginApi {
     unsafe fn from_bridge(bridge: *const HostBridge) -> Self {
@@ -279,6 +283,12 @@ impl PluginApi {
 
     pub fn settings(&self) -> Option<Value> {
         self.host_paths()?.get("settings").cloned()
+    }
+
+    pub fn plugin_count(&self) -> usize {
+        self.host_paths()
+            .and_then(|value| value.get("plugin_count").and_then(Value::as_u64))
+            .unwrap_or(0) as usize
     }
 
     pub fn setting(&self, key: &str) -> Option<Value> {
@@ -519,6 +529,7 @@ fn build_host_context(
         "config_path": ctx.config_path.to_string_lossy(),
         "data_dir": ctx.data_dir.to_string_lossy(),
         "settings": settings_json,
+        "plugin_count": ctx.plugin_count,
     });
     let paths_json = CString::new(paths.to_string()).unwrap_or_default();
     HostContext {
@@ -634,11 +645,20 @@ fn make_bridge(context: *const HostContext) -> HostBridge {
     }
 }
 
+struct PersistentHost {
+    _context: Box<HostContext>,
+    bridge: Box<HostBridge>,
+}
+
+unsafe impl Send for PersistentHost {}
+unsafe impl Sync for PersistentHost {}
+
 pub struct LoadedPlugin {
     info: PluginInfo,
     default_config: Option<toml::Value>,
     vtable: *const PluginVtable,
     serialize: std::sync::Arc<std::sync::Mutex<()>>,
+    host: std::sync::Mutex<Option<std::sync::Arc<PersistentHost>>>,
     _lib: Option<libloading::Library>,
 }
 
@@ -725,8 +745,45 @@ impl LoadedPlugin {
             default_config,
             vtable,
             serialize: std::sync::Arc::new(std::sync::Mutex::new(())),
+            host: std::sync::Mutex::new(None),
             _lib: lib,
         })
+    }
+
+    fn persistent_host(
+        &self,
+        ctx: &crate::plugin::PluginContext,
+    ) -> std::sync::Arc<PersistentHost> {
+        let existing = {
+            let guard = self
+                .host
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.clone()
+        };
+        if let Some(host) = existing {
+            return host;
+        }
+        let context = Box::new(build_host_context(
+            ctx.bot.raw().clone(),
+            Handle::current(),
+            self.info.name.clone(),
+            ctx,
+        ));
+        let bridge = Box::new(make_bridge(&*context as *const HostContext));
+        let host = std::sync::Arc::new(PersistentHost {
+            _context: context,
+            bridge,
+        });
+        let mut guard = self
+            .host
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return std::sync::Arc::clone(existing);
+        }
+        *guard = Some(std::sync::Arc::clone(&host));
+        host
     }
 
     async fn invoke_bridge_hook(
@@ -736,19 +793,16 @@ impl LoadedPlugin {
     ) -> anyhow::Result<()> {
         let Some(hook) = hook else { return Ok(()) };
         let vtable_addr = self.vtable as usize;
-        let api = ctx.bot.raw().clone();
-        let name = self.info.name.clone();
-        let handle = Handle::current();
         let serialize = self.serialize_handle();
-        let host = build_host_context(api, handle, name, ctx);
+        let host = self.persistent_host(ctx);
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _guard = serialize
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             unsafe {
                 let vtable = &*(vtable_addr as *const PluginVtable);
-                let bridge = make_bridge(&host as *const HostContext);
-                let code = hook(vtable.context, &bridge);
+                let bridge = &*host.bridge as *const HostBridge;
+                let code = hook(vtable.context, bridge);
                 if code == 0 {
                     return Ok(());
                 }
@@ -767,19 +821,16 @@ impl LoadedPlugin {
         let raw = serde_json::to_string(event.raw())?;
         let event_json = CString::new(raw).map_err(|_| anyhow::anyhow!("事件数据包含 NUL 字符"))?;
         let vtable_addr = self.vtable as usize;
-        let api = ctx.bot.raw().clone();
-        let name = self.info.name.clone();
-        let handle = Handle::current();
         let serialize = self.serialize_handle();
-        let host = build_host_context(api, handle, name, ctx);
+        let host = self.persistent_host(ctx);
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _guard = serialize
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             unsafe {
                 let vtable = &*(vtable_addr as *const PluginVtable);
-                let bridge = make_bridge(&host as *const HostContext);
-                let code = (vtable.on_event)(vtable.context, &bridge, event_json.as_ptr());
+                let bridge = &*host.bridge as *const HostBridge;
+                let code = (vtable.on_event)(vtable.context, bridge, event_json.as_ptr());
                 if code == 0 {
                     return Ok(());
                 }
@@ -988,6 +1039,7 @@ mod tests {
             config_dir: PathBuf::from("config/abi-test"),
             config_path: PathBuf::from("config/abi-test/config.toml"),
             data_dir: PathBuf::from("data/abi-test"),
+            plugin_count: 1,
         };
         (plugin_ctx, event_ctx)
     }

@@ -34,9 +34,11 @@
 | 事件分发 | 每个事件按优先级顺序调用已启用插件的 `on_event`；单插件失败或超时仅记录日志 |
 | 关停 | 已启用插件执行 `on_disable`，随后所有插件执行 `on_unload` |
 
-## 插件 ABI（v1）
+## 插件 ABI（v2）
 
 插件与宿主之间只通过 C ABI 结构体与 UTF-8 JSON 文本交互。
+
+宿主为每个插件维护**持久的 `HostBridge`**：自 `on_load` 首次调用起有效，直到 `on_unload` 返回并卸载插件为止（同一段内存地址在每次钩子调用之间保持不变）。因此插件可以把 `PluginApi` 复制到后台线程中用于主动发送消息、查询信息等。
 
 ### 入口符号
 
@@ -45,7 +47,7 @@
 ```rust
 pub type PluginEntry = unsafe extern "C" fn() -> *const PluginVtable;
 pub const ENTRY_SYMBOL: &[u8] = b"xybot_plugin_entry\0";
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 ```
 
 宿主通过 `libloading` 查找 `xybot_plugin_entry` 并调用，返回的 `*const PluginVtable` 必须非空且 `abi_version == 1`。
@@ -153,7 +155,7 @@ cp examples/plugin_template/target/release/example_plugin.dll plugins/
 ```
 
 - Windows 产物：`example_plugin.dll`；Linux：`libexample_plugin.so`；macOS：`libexample_plugin.dylib`
-- 插件与宿主必须使用同一版本的 `xybot` crate（ABI v1）
+- 插件与宿主必须使用同一版本的 `xybot` crate（ABI v2；ABI v1 插件需重新编译）
 
 ## `ExternalPlugin` trait
 
@@ -190,8 +192,11 @@ pub trait ExternalPlugin: Send + Sync + 'static {
 | `read_data(name) -> Result<Option<Vec<u8>>>` / `write_data(name, bytes) -> Result<PathBuf>` | 同步读写数据文件（不存在返回 `None`；写入时自动建目录） |
 | `read_json::<T>(name) -> Result<Option<T>>` / `write_json(name, &value) -> Result<PathBuf>` | JSON 读写辅助 |
 | `log_info` / `log_warn` / `log_debug` / `log_error` | 写入宿主日志（带插件名） |
+| `plugin_count() -> usize` | 当前已启用的插件数量 |
 
 `event` 参数为 `xybot::event::EventEnvelope`（含类型化 `event: Event` 与原始 `raw: Arc<Value>`），插件内可直接使用 `xybot` 的全部类型：`Message` 构造器、动作结构体、`ApiResponse` 等。
+
+`PluginApi` 是 `Copy + Send + Sync` 的轻量句柄：`let api = *api;` 可传入后台线程用于主动调用动作或发送消息。后台线程必须在 `on_disable` / `on_unload` 中停止并 `join` 后再返回，此后宿主才会释放持久 Bridge。同一插件内部的钩子调用由宿主串行化，但后台线程发起的 API 调用与钩子并发进行。
 
 ## 进程内插件（嵌入用法）
 

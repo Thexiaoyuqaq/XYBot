@@ -40,6 +40,7 @@ pub struct PluginContext {
     pub config_dir: PathBuf,
     pub config_path: PathBuf,
     pub data_dir: PathBuf,
+    pub plugin_count: usize,
 }
 
 impl PluginContext {
@@ -235,6 +236,7 @@ impl PluginManager {
             config_dir: slot.config_dir.clone(),
             config_path: slot.config_path.clone(),
             data_dir: slot.data_dir.clone(),
+            plugin_count: self.slots.iter().filter(|slot| slot.enabled).count(),
         }
     }
 
