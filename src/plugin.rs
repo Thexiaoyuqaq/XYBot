@@ -351,11 +351,6 @@ impl PluginManager {
             let data_dir = self.data_root.join(&name);
             let config_path = config_dir.join("config.toml");
 
-            if let Err(error) = tokio::fs::create_dir_all(&data_dir).await {
-                tracing::error!(%name, %error, "初始化插件数据目录失败");
-                continue;
-            }
-
             let mut merged = match tokio::fs::read_to_string(&config_path).await {
                 Ok(text) if text.trim().is_empty() => toml::Table::new(),
                 Ok(text) => match toml::from_str::<toml::Table>(&text) {
@@ -563,10 +558,11 @@ mod tests {
         async fn on_load(&self, ctx: &PluginContext) -> anyhow::Result<()> {
             ctx.config.save_default(&DirConfig::default()).await?;
             assert!(ctx.config.path().exists());
-            assert!(ctx.data.dir().is_dir());
+            assert!(!ctx.data.dir().exists());
             let config = ctx.config.load::<DirConfig>()?;
             *self.seen_count.lock().unwrap() = Some(config.count);
             ctx.data.write("note.txt", "hello").await?;
+            assert!(ctx.data.dir().is_dir());
             assert_eq!(ctx.data.read("note.txt").await?, Some(b"hello".to_vec()));
             ctx.data
                 .write_json("state.json", &serde_json::json!({"ok": true}))
@@ -624,7 +620,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_keeps_disabled_plugin_folders_but_skips_hooks() {
+    async fn initialize_skips_disabled_plugin_hooks_and_data_directory() {
         let root =
             std::env::temp_dir().join(format!("xybot-plugin-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -641,7 +637,7 @@ mod tests {
         assert!(!manager.is_enabled("dir-test"));
         assert!(seen_count.lock().unwrap().is_none());
         assert!(!config_root.join("dir-test").join("config.toml").exists());
-        assert!(data_root.join("dir-test").is_dir());
+        assert!(!data_root.join("dir-test").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

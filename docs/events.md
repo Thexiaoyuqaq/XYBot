@@ -89,6 +89,39 @@ pub struct EventEnvelope {
 - `BotStatusSubType::{Online, Offline}`
 - `EventPayload` trait：每个载荷类型实现 `select(&Event) -> Option<Arc<Self>>`，供 `bus.on::<P>` 使用
 
+## 控制台事件日志
+
+`logging.event_log = true`（默认开启）时，事件进入调度前会以 `info` 级别、target `xybot::event` 输出一行格式化日志：
+
+```text
+[群][消息] 群958910650 | 安(3811734006) #2129616689: 1
+[群][事件] 群958910650 成员 3811734006 的消息 2129616689 被 3811734006 撤回
+[好友][消息] 小红(201) #9: 在吗
+[好友][事件] 成员 201 撤回消息 #9
+[群][请求] 群 100 申请人 200 类型: add 验证信息: 求通过
+[好友][请求] 申请人 200 验证信息: 你好
+[系统][生命周期] 账号 2457565108 connect
+[系统][状态] 账号 2457565108 用户 2457565108 上线
+[系统][其它] post_type=...
+```
+
+标签规则：
+
+| 标签 | 覆盖事件 |
+| --- | --- |
+| `[群][消息]` | 群聊消息 `GroupMessage` / `GroupMessageSent` |
+| `[群][事件]` | 群成员增减、管理员、群文件、禁言、撤回、戳一戳、运气王、荣誉、名片、头衔、精华消息 |
+| `[群][请求]` | 加群 / 邀请请求 `GroupRequest` |
+| `[好友][消息]` | 私聊消息 `PrivateMessage` / `PrivateMessageSent` |
+| `[好友][事件]` | 好友撤回、戳一戳、离线文件、好友添加 |
+| `[好友][请求]` | 好友请求 `FriendRequest` |
+| `[系统][生命周期]` | 协议端生命周期 `Lifecycle` |
+| `[系统][状态]` | 账号上下线 `BotStatus` / `BotOffline` |
+| `[系统][心跳]` | 心跳 `Heartbeat`（仅 `events.heartbeats = true` 时输出） |
+| `[系统][其它]` | 未建模事件 `Other`，附带原始帧摘要 |
+
+消息内容会按段渲染为可读文本：文本原样输出，`at` 渲染为 `@QQ`/`@全体成员`，图片、语音、视频、表情、回复、合并转发等渲染为 `[图片]`、`[语音]`、`[表情:id]`、`[回复:id]`、`[合并转发]` 等标记，JSON/XML 卡片尝试提取标题显示为 `[卡片:标题]`；换行转义为 `\n`，单行最长 1000 字符，超出会截断并追加 `…`。事件日志在事件进入调度前打印，不受中间件 `stop_propagation` 影响；不想看到日志时把 `logging.event_log` 设为 `false`，也可用 `XYBOT_LOG` 调整 `tracing` 过滤级别（日志 target 为 `xybot::event`）。
+
 ## 注册事件处理器
 
 `EventBus` 由 `App` 创建（`app.bus()` 可取得），也可以在装配前通过 `App::builder()` 注册。

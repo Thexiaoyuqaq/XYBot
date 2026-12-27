@@ -163,6 +163,7 @@ impl Default for EventsConfig {
 pub struct LoggingConfig {
     pub level: String,
     pub pretty: bool,
+    pub event_log: bool,
 }
 
 impl Default for LoggingConfig {
@@ -170,6 +171,7 @@ impl Default for LoggingConfig {
         Self {
             level: "info".into(),
             pretty: false,
+            event_log: true,
         }
     }
 }

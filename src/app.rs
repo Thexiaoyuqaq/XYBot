@@ -7,9 +7,7 @@ use crate::api::Api;
 use crate::bot::Bot;
 use crate::config::{Config, ConnectionMode};
 use crate::error::Result;
-use crate::event::{
-    CommandMatch, Event, EventBus, EventContext, EventKind, EventPayload, EventPump,
-};
+use crate::event::{CommandMatch, EventBus, EventContext, EventPayload, EventPump};
 use crate::logging;
 use crate::plugin::{Plugin, PluginManager};
 
@@ -123,17 +121,6 @@ impl App {
         let bus = EventBus::new(bot.clone())
             .with_handler_timeout(Duration::from_millis(config.events.handler_timeout_ms));
 
-        bus.on_kind(EventKind::Lifecycle, |_ctx, envelope| async move {
-            if let Event::Lifecycle(lifecycle) = &envelope.event {
-                tracing::info!(
-                    self_id = lifecycle.self_id,
-                    sub_type = %lifecycle.sub_type,
-                    "协议端生命周期事件"
-                );
-            }
-            Ok(())
-        });
-
         for setup in builder.setups {
             setup(&bus, &bot);
         }
@@ -158,7 +145,12 @@ impl App {
         let manager = Arc::new(manager);
         manager.subscribe(&bus);
 
-        let pump = EventPump::spawn(events_rx, bus.clone(), &config.events);
+        let pump = EventPump::spawn_with_event_log(
+            events_rx,
+            bus.clone(),
+            &config.events,
+            config.logging.event_log,
+        );
 
         Ok(Self {
             config,
@@ -201,7 +193,7 @@ impl App {
                         url.to_string()
                     })
                     .unwrap_or_else(|_| self.config.connection.url.clone());
-                tracing::info!(%url, "正向 WebSocket 模式，等待连接协议端；按 Ctrl+C 退出");
+                tracing::info!(%url, "正向 WebSocket 模式，协议端连接由传输层维护；按 Ctrl+C 退出");
             }
             ConnectionMode::Reverse => {
                 tracing::info!(

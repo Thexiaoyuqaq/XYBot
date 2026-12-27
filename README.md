@@ -7,7 +7,8 @@
 - **强类型事件**：OneBot v11 与 SnowLuma 扩展事件反序列化为 `Event` 枚举，保留完整原始帧
 - **类型化动作**：72 个 `ApiAction`（动作名 + 参数 + 响应类型 + 解码），任意扩展动作可走原始 JSON
 - **事件注册**：类型化订阅、按种类订阅、通配订阅、中间件、命令匹配、事件等待、处理器超时
-- **外部插件**：插件是位于 `plugins/` 的独立动态库，无内置插件；`data/<name>/` 自动创建，配置文件由插件在 `on_load` 中调用 `api.config.save_default` 序列化默认配置按需生成（已存在不覆盖）
+- **控制台事件日志**：默认按 `[群][消息]`、`[群][事件]`、`[好友][消息]`、`[好友][事件]`、`[系统][生命周期]` 等标签输出可读事件日志，可通过 `logging.event_log` 关闭
+- **外部插件**：插件是位于 `plugins/` 的独立动态库，无内置插件；`data/<name>/` 在插件首次写入数据时按需创建，配置文件由插件在 `on_load` 中调用 `api.config.save_default` 序列化默认配置按需生成（已存在不覆盖）
 - **SnowLuma 集成**：官方 SDK 2.4.2 的 230 个动作名目录（可生成校验）与文件流上传/下载辅助
 
 ## 文档
@@ -47,7 +48,7 @@ cargo run -- check             # 校验配置并显示连接信息
 │  ├─ Bot/xybot.example.toml    配置模板
 │  └─ <plugin_name>/config.toml 插件配置（由插件 on_load 中的 api.config.save_default 生成或手动创建，不存在则不会自动生成）
 ├─ data/
-│  └─ <plugin_name>/            插件数据目录（加载插件时自动创建）
+│  └─ <plugin_name>/            插件数据目录（插件写入数据时按需创建）
 └─ plugins/
    ├─ <name>.dll                外部插件动态库（Linux .so / macOS .dylib）
    └─ <name>/<lib>.dll

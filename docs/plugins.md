@@ -21,9 +21,9 @@
 - 插件数据：`<plugins.data_root>/<plugin_name>/`（默认 `data/<plugin_name>/`）
 - **框架不会自动生成插件配置文件**：`config.toml` 只有在你手动创建，或插件在 `on_load` 中主动调用 `api.config.save_default(&T::default())`（进程内插件：`ctx.config.save_default(&value).await?`）时才会存在
 - `save_default` 通过 `serde` 序列化类型化配置结构体为 TOML，并且仅在文件不存在时写入（`create_new`），已存在则返回 `false` 不覆盖
-- 加载插件时框架只自动创建 `data/<plugin_name>/` 数据目录
+- **框架不会预先创建插件数据目录**：只有插件通过 `api.data.write` / `ctx.data.write` 写入数据时才会按需创建 `data/<plugin_name>/`（需要直接使用目录的插件应在 `on_load` 中自行 `create_dir_all`）
 - 配置读取：读取已存在的 `config/<plugin_name>/config.toml`（不存在视为空表），再用主配置中的 `[plugins.settings.<plugin_name>]` 覆盖同名顶层键
-- 即使插件被配置禁用，其数据目录仍会被创建，但不会执行任何钩子，也不会生成配置文件
+- 被禁用的插件不会创建数据目录，不会执行任何钩子，也不会生成配置文件
 - 同一时间不允许两个插件使用相同 `name`
 
 ## 插件生命周期
@@ -32,7 +32,7 @@
 | --- | --- |
 | 扫描加载 | `load_plugins(directory)` 加载每个动态库并读取 `info`；加载失败或名称重复的插件被跳过并记录错误 |
 | 排序 | 按 `PluginInfo.priority` 升序（数值小者先执行），同优先级保持注册顺序 |
-| 初始化 | 为所有已注册插件创建 `data/<plugin_name>/` 并读取已有配置文件（与 `[plugins.settings.<name>]` 合并）；对启用的插件按顺序执行 `on_load` → `on_enable`；`on_load` 中可通过 `api.config.save_default` 在文件缺失时写入默认配置；任一钩子失败或超时（`plugins.hook_timeout_ms`）则保持禁用 |
+| 初始化 | 读取已有配置文件（与 `[plugins.settings.<name>]` 合并），不预先创建数据目录；对启用的插件按顺序执行 `on_load` → `on_enable`；`on_load` 中可通过 `api.config.save_default` 在文件缺失时写入默认配置；任一钩子失败或超时（`plugins.hook_timeout_ms`）则保持禁用 |
 | 事件分发 | 每个事件按优先级顺序调用已启用插件的 `on_event`；单插件失败或超时仅记录日志 |
 | 关停 | 已启用插件执行 `on_disable`，随后所有插件执行 `on_unload` |
 

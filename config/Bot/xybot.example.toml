@@ -35,6 +35,7 @@ heartbeats = false
 [logging]
 level = "info"
 pretty = false
+event_log = true
 
 [plugins]
 directory = "plugins"

@@ -1,3 +1,4 @@
+mod log;
 pub mod types;
 
 pub use types::{
@@ -613,10 +614,15 @@ pub struct EventPump {
 }
 
 impl EventPump {
-    pub fn spawn(
+    pub fn spawn(rx: mpsc::Receiver<Arc<Value>>, bus: EventBus, options: &EventsConfig) -> Self {
+        Self::spawn_with_event_log(rx, bus, options, false)
+    }
+
+    pub fn spawn_with_event_log(
         mut rx: mpsc::Receiver<Arc<Value>>,
         bus: EventBus,
         options: &EventsConfig,
+        event_log: bool,
     ) -> Self {
         let tracker = TaskTracker::new();
         let tracker_for_loop = tracker.clone();
@@ -643,6 +649,10 @@ impl EventPump {
                 };
                 if envelope.event.kind() == EventKind::Heartbeat && !include_heartbeats {
                     continue;
+                }
+                if event_log {
+                    let line = log::format_envelope(&envelope);
+                    tracing::info!(target: "xybot::event", "{line}");
                 }
                 let Ok(permit) = semaphore.clone().acquire_owned().await else {
                     break;
