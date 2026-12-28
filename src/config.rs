@@ -186,6 +186,10 @@ pub struct PluginsConfig {
     pub enabled: Vec<String>,
     pub disabled: Vec<String>,
     pub hook_timeout_ms: u64,
+    pub dispatch_timeout_ms: u64,
+    pub lock_timeout_ms: u64,
+    pub call_timeout_ms: u64,
+    pub queue_capacity: usize,
     pub settings: BTreeMap<String, toml::Value>,
 }
 
@@ -199,6 +203,10 @@ impl Default for PluginsConfig {
             enabled: Vec::new(),
             disabled: Vec::new(),
             hook_timeout_ms: 10_000,
+            dispatch_timeout_ms: 25_000,
+            lock_timeout_ms: 2_000,
+            call_timeout_ms: 8_000,
+            queue_capacity: 64,
             settings: BTreeMap::new(),
         }
     }
@@ -323,10 +331,21 @@ impl Config {
             ("api.timeout_ms", self.api.timeout_ms),
             ("events.handler_timeout_ms", self.events.handler_timeout_ms),
             ("plugins.hook_timeout_ms", self.plugins.hook_timeout_ms),
+            (
+                "plugins.dispatch_timeout_ms",
+                self.plugins.dispatch_timeout_ms,
+            ),
+            ("plugins.lock_timeout_ms", self.plugins.lock_timeout_ms),
+            ("plugins.call_timeout_ms", self.plugins.call_timeout_ms),
         ] {
             if value == 0 {
                 return Err(Error::Config(format!("{name} 必须大于 0")));
             }
+        }
+        if !(1..=65_536).contains(&self.plugins.queue_capacity) {
+            return Err(Error::Config(
+                "plugins.queue_capacity 必须在 1 到 65536 之间".into(),
+            ));
         }
         Ok(())
     }

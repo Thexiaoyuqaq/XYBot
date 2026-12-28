@@ -16,7 +16,7 @@ use crate::onebot::action::Action;
 use crate::onebot::response::ApiResponse;
 use crate::plugin::{Plugin, PluginInfo};
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 pub const ENTRY_SYMBOL: &[u8] = b"xybot_plugin_entry\0";
 
 mod api;
@@ -29,6 +29,11 @@ pub struct HostBridge {
     pub abi_version: u32,
     pub context: *mut c_void,
     pub call: unsafe extern "C" fn(context: *mut c_void, request: *const c_char) -> *mut c_char,
+    pub call_timeout: unsafe extern "C" fn(
+        context: *mut c_void,
+        request: *const c_char,
+        timeout_ms: u64,
+    ) -> *mut c_char,
     pub free: unsafe extern "C" fn(value: *mut c_char),
     pub log: unsafe extern "C" fn(context: *mut c_void, level: u32, message: *const c_char),
     pub paths: unsafe extern "C" fn(context: *mut c_void) -> *const c_char,
@@ -241,6 +246,7 @@ struct HostContext {
     handle: Handle,
     name: String,
     paths_json: CString,
+    call_timeout: Option<std::time::Duration>,
 }
 
 fn build_host_context(
@@ -270,16 +276,21 @@ fn build_host_context(
         handle,
         name,
         paths_json,
+        call_timeout: (ctx.call_timeout > std::time::Duration::ZERO).then_some(ctx.call_timeout),
     }
 }
 
-unsafe extern "C" fn host_call(context: *mut c_void, request: *const c_char) -> *mut c_char {
+unsafe fn call_host(
+    context: *mut c_void,
+    request: *const c_char,
+    timeout: Option<std::time::Duration>,
+) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<Value> {
-        let host = &*(context as *const HostContext);
+        let host = unsafe { &*(context as *const HostContext) };
         if request.is_null() {
             return Err(Error::other("请求为空"));
         }
-        let text = CStr::from_ptr(request)
+        let text = unsafe { CStr::from_ptr(request) }
             .to_str()
             .map_err(|_| Error::other("请求不是 UTF-8"))?;
         let payload: Value = serde_json::from_str(text)?;
@@ -288,9 +299,20 @@ unsafe extern "C" fn host_call(context: *mut c_void, request: *const c_char) -> 
             .and_then(Value::as_str)
             .ok_or_else(|| Error::other("请求缺少 action"))?;
         let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
-        let response = host
-            .handle
-            .block_on(host.api.call_response(Action::new(action_name, params)));
+        let action = Action::new(action_name, params);
+        let response = match timeout {
+            Some(timeout) => match host.handle.block_on(tokio::time::timeout(
+                timeout,
+                host.api.call_response(action),
+            )) {
+                Ok(result) => result,
+                Err(_) => Err(Error::ApiTimeout(format!(
+                    "{}ms 调用预算耗尽",
+                    timeout.as_millis()
+                ))),
+            },
+            None => host.handle.block_on(host.api.call_response(action)),
+        };
         Ok(match response {
             Ok(response) => response_to_json(response),
             Err(error) => json!({
@@ -317,6 +339,20 @@ unsafe extern "C" fn host_call(context: *mut c_void, request: *const c_char) -> 
         }),
     };
     to_c_string(&value.to_string())
+}
+
+unsafe extern "C" fn host_call(context: *mut c_void, request: *const c_char) -> *mut c_char {
+    let timeout = unsafe { (&*(context as *const HostContext)).call_timeout };
+    unsafe { call_host(context, request, timeout) }
+}
+
+unsafe extern "C" fn host_call_timeout(
+    context: *mut c_void,
+    request: *const c_char,
+    timeout_ms: u64,
+) -> *mut c_char {
+    let timeout = (timeout_ms > 0).then(|| std::time::Duration::from_millis(timeout_ms));
+    unsafe { call_host(context, request, timeout) }
 }
 
 fn response_to_json(response: ApiResponse) -> Value {
@@ -372,6 +408,7 @@ fn make_bridge(context: *const HostContext) -> HostBridge {
         abi_version: ABI_VERSION,
         context: context as *mut c_void,
         call: host_call,
+        call_timeout: host_call_timeout,
         free: host_free,
         log: host_log,
         paths: host_paths,
@@ -389,7 +426,8 @@ unsafe impl Sync for PersistentHost {}
 pub struct LoadedPlugin {
     info: PluginInfo,
     vtable: *const PluginVtable,
-    serialize: std::sync::Arc<std::sync::Mutex<()>>,
+    serialize: std::sync::Arc<tokio::sync::Semaphore>,
+    lock_timeout: std::sync::atomic::AtomicU64,
     host: std::sync::Mutex<Option<std::sync::Arc<PersistentHost>>>,
     _lib: Option<libloading::Library>,
 }
@@ -458,7 +496,8 @@ impl LoadedPlugin {
         Ok(Self {
             info,
             vtable,
-            serialize: std::sync::Arc::new(std::sync::Mutex::new(())),
+            serialize: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            lock_timeout: std::sync::atomic::AtomicU64::new(2_000),
             host: std::sync::Mutex::new(None),
             _lib: lib,
         })
@@ -500,6 +539,12 @@ impl LoadedPlugin {
         host
     }
 
+    fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.lock_timeout.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
     async fn invoke_bridge_hook(
         &self,
         ctx: &crate::plugin::PluginContext,
@@ -509,10 +554,20 @@ impl LoadedPlugin {
         let vtable_addr = self.vtable as usize;
         let serialize = self.serialize_handle();
         let host = self.persistent_host(ctx);
+        let timeout = self.timeout();
+        let lock = tokio::time::timeout(timeout, serialize.acquire_owned()).await;
+        let permit = match lock {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => return Err(anyhow::anyhow!("插件锁已关闭")),
+            Err(_) => {
+                return Err(anyhow::anyhow!(
+                    "等待插件锁超时（{}ms）",
+                    timeout.as_millis()
+                ));
+            }
+        };
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let _guard = serialize
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _permit = permit;
             unsafe {
                 let vtable = &*(vtable_addr as *const PluginVtable);
                 let bridge = &*host.bridge as *const HostBridge;
@@ -537,10 +592,20 @@ impl LoadedPlugin {
         let vtable_addr = self.vtable as usize;
         let serialize = self.serialize_handle();
         let host = self.persistent_host(ctx);
+        let timeout = self.timeout();
+        let lock = tokio::time::timeout(timeout, serialize.acquire_owned()).await;
+        let permit = match lock {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => return Err(anyhow::anyhow!("插件锁已关闭")),
+            Err(_) => {
+                return Err(anyhow::anyhow!(
+                    "等待插件锁超时（{}ms），跳过事件",
+                    timeout.as_millis()
+                ));
+            }
+        };
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let _guard = serialize
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _permit = permit;
             unsafe {
                 let vtable = &*(vtable_addr as *const PluginVtable);
                 let bridge = &*host.bridge as *const HostBridge;
@@ -555,7 +620,7 @@ impl LoadedPlugin {
         .map_err(|error| anyhow::anyhow!("插件事件任务失败: {error}"))?
     }
 
-    fn serialize_handle(&self) -> std::sync::Arc<std::sync::Mutex<()>> {
+    fn serialize_handle(&self) -> std::sync::Arc<tokio::sync::Semaphore> {
         std::sync::Arc::clone(&self.serialize)
     }
 }
@@ -601,6 +666,13 @@ impl Plugin for LoadedPlugin {
     async fn on_unload(&self, ctx: &crate::plugin::PluginContext) -> anyhow::Result<()> {
         let hook = unsafe { (*self.vtable).on_unload };
         self.invoke_bridge_hook(ctx, hook).await
+    }
+
+    fn set_lock_timeout(&self, timeout: std::time::Duration) {
+        self.lock_timeout.store(
+            timeout.as_millis().min(u128::from(u64::MAX)) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 }
 
@@ -761,6 +833,7 @@ mod tests {
             config: crate::plugin::ConfigApi::new(None, config_path),
             data: crate::plugin::DataApi::new(PathBuf::from("data/abi-test")),
             plugin_count: 1,
+            call_timeout: std::time::Duration::from_secs(2),
         };
         (plugin_ctx, event_ctx)
     }

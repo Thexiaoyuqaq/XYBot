@@ -127,6 +127,10 @@ impl App {
 
         let mut manager = PluginManager::new(bot.clone())
             .with_hook_timeout(Duration::from_millis(config.plugins.hook_timeout_ms))
+            .with_dispatch_timeout(Duration::from_millis(config.plugins.dispatch_timeout_ms))
+            .with_lock_timeout(Duration::from_millis(config.plugins.lock_timeout_ms))
+            .with_call_timeout(Duration::from_millis(config.plugins.call_timeout_ms))
+            .with_queue_capacity(config.plugins.queue_capacity)
             .with_plugin_paths(&config.plugins.config_root, &config.plugins.data_root);
         match crate::external::load_plugins(std::path::Path::new(&config.plugins.directory)) {
             Ok(plugins) => {

@@ -32,15 +32,17 @@
 | --- | --- |
 | 扫描加载 | `load_plugins(directory)` 加载每个动态库并读取 `info`；加载失败或名称重复的插件被跳过并记录错误 |
 | 排序 | 按 `PluginInfo.priority` 升序（数值小者先执行），同优先级保持注册顺序 |
-| 初始化 | 读取已有配置文件（与 `[plugins.settings.<name>]` 合并），不预先创建数据目录；对启用的插件按顺序执行 `on_load` → `on_enable`；`on_load` 中可通过 `api.config.save_default` 在文件缺失时写入默认配置；任一钩子失败或超时（`plugins.hook_timeout_ms`）则保持禁用 |
-| 事件分发 | 每个事件按优先级顺序调用已启用插件的 `on_event`；单插件失败或超时仅记录日志 |
-| 关停 | 已启用插件执行 `on_disable`，随后所有插件执行 `on_unload` |
+| 初始化 | 读取已有配置文件（与 `[plugins.settings.<name>]` 合并），不预先创建数据目录；按优先级依次执行各已启用插件的 `on_load` → `on_enable`，随后为每个已启用插件启动独立事件工作队列；`on_load` 中可通过 `api.config.save_default` 在文件缺失时写入默认配置；任一钩子失败或超时（`plugins.hook_timeout_ms`）则保持禁用 |
+| 事件分发 | 事件仅按优先级投递到各已启用插件各自的有界队列（`plugins.queue_capacity`），投递不等待插件处理完成；每个插件由独立工作队列按顺序、串行处理自己的事件（同一插件内不会并发执行 `on_event`，可通过 `Plugin::event_concurrency` 控制并发上限），慢插件不会阻塞其他插件；所有队列共享本次事件的剩余时间预算 `plugins.dispatch_timeout_ms`，超过预算的事件会被跳过并记录日志；单次 `on_event` 仍受 `plugins.hook_timeout_ms` 限制 |
+| 关停 | 先排空并停止各插件事件队列，再执行已启用插件的 `on_disable`，随后所有插件执行 `on_unload` |
 
-## 插件 ABI（v2）
+## 插件 ABI（v3）
 
 插件与宿主之间只通过 C ABI 结构体与 UTF-8 JSON 文本交互。
 
 宿主为每个插件维护**持久的 `HostBridge`**：自 `on_load` 首次调用起有效，直到 `on_unload` 返回并卸载插件为止（同一段内存地址在每次钩子调用之间保持不变）。因此插件可以把 `PluginApi` 复制到后台线程中用于主动发送消息、查询信息等。
+
+宿主调用插件钩子（`on_event` 等）前会以 `plugins.lock_timeout_ms` 获取该插件的串行锁：等待超时则记录错误、放弃本次调用并继续处理后续事件，不会让被阻塞的旧任务长期占住锁或无限占用阻塞线程。插件发起的宿主 API 调用默认受 `plugins.call_timeout_ms` 限制（也可用 `call_response_timeout` / `call_raw_timeout` 等接口为单次调用指定更小超时）。
 
 ### 入口符号
 
@@ -49,16 +51,16 @@
 ```rust
 pub type PluginEntry = unsafe extern "C" fn() -> *const PluginVtable;
 pub const ENTRY_SYMBOL: &[u8] = b"xybot_plugin_entry\0";
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 ```
 
-宿主通过 `libloading` 查找 `xybot_plugin_entry` 并调用，返回的 `*const PluginVtable` 必须非空且 `abi_version == 2`。
+宿主通过 `libloading` 查找 `xybot_plugin_entry` 并调用，返回的 `*const PluginVtable` 必须非空且 `abi_version == 3`。
 
 ### `PluginVtable`
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `abi_version` | `u32` | 必须为 `2` |
+| `abi_version` | `u32` | 必须为 `3` |
 | `context` | `*mut c_void` | 插件自有上下文指针，回传给所有回调 |
 | `info` | `fn(ctx) -> *const c_char` | 返回 JSON：`{"name","version","description","priority"}`，指针在插件存活期间有效 |
 | `on_load` / `on_enable` / `on_disable` / `on_unload` | `Option<fn(ctx, *const HostBridge) -> i32>` | 返回 `0` 成功，非 `0` 失败（错误文本由 `last_error` 取得） |
@@ -74,7 +76,8 @@ pub const ABI_VERSION: u32 = 2;
 | --- | --- | --- |
 | `abi_version` | `u32` | 宿主 ABI 版本 |
 | `context` | `*mut c_void` | 宿主上下文 |
-| `call` | `fn(ctx, request_json) -> *mut c_char` | 执行动作：请求 `{"action":"...","params":{...}}`；返回 JSON 信封字符串（调用方用 `free` 释放），传输层错误时返回 `{"status":"failed","retcode":-1,"wording":"..."}` |
+| `call` | `fn(ctx, request_json) -> *mut c_char` | 执行动作：请求 `{"action":"...","params":{...}}`；返回 JSON 信封字符串（调用方用 `free` 释放），传输层错误时返回 `{"status":"failed","retcode":-1,"wording":"..."}`；默认受 `plugins.call_timeout_ms` 限制 |
+| `call_timeout` | `fn(ctx, request_json, timeout_ms) -> *mut c_char` | 与 `call` 相同，但用 `timeout_ms` 作为本次动作调用的超时（`0` 表示使用宿主默认超时） |
 | `free` | `fn(ptr)` | 释放 `call` 返回的字符串 |
 | `log` | `fn(ctx, level, message)` | 写日志：`1` info、`2` warn、`3` debug、`4` error（其它按 info） |
 | `paths` | `fn(ctx) -> *const c_char` | 返回 JSON：`{"config_dir","config_path","data_dir","settings","plugin_count"}`，`settings` 为合并后的配置对象 |
@@ -191,7 +194,7 @@ cp examples/plugin_template/target/release/example_plugin.dll plugins/
 ```
 
 - Windows 产物：`example_plugin.dll`；Linux：`libexample_plugin.so`；macOS：`libexample_plugin.dylib`
-- 插件与宿主必须使用同一版本的 `xybot` crate（ABI v2；ABI v1 插件需重新编译）
+- 插件与宿主必须使用同一版本的 `xybot` crate（ABI v3；ABI v2 及更早插件需重新编译）
 
 ## `ExternalPlugin` trait
 
@@ -228,7 +231,9 @@ pub trait ExternalPlugin: Send + Sync + 'static {
 | --- | --- |
 | `execute<A: ApiAction>(action) -> Result<A::Output>` | 执行类型化动作并解码响应（72 个内置动作，如 `SendGroupMsg`、`GetGroupInfo`） |
 | `call_response(action: &str, params: Value) -> Result<ApiResponse>` | 调用任意动作并返回完整回执信封 |
+| `call_response_timeout(action: &str, params: Value, timeout_ms: u64) -> Result<ApiResponse>` | 同上，并指定本次调用超时 |
 | `call_raw(action: &str, params: Value) -> Result<Value>` | 调用任意动作并返回 `data` |
+| `call_raw_timeout(action: &str, params: Value, timeout_ms: u64) -> Result<Value>` | 同上，并指定本次调用超时 |
 | `log_info` / `log_warn` / `log_debug` / `log_error` | 写入宿主日志（带插件名） |
 | `plugin_count() -> usize` | 当前已启用的插件数量 |
 
@@ -264,6 +269,8 @@ pub trait ExternalPlugin: Send + Sync + 'static {
 | `members(group_id, no_cache) -> Result<Vec<GroupMemberInfo>>` | 群成员列表 |
 | `member(group_id, user_id, no_cache) -> Result<GroupMemberInfo>` | 单个群成员信息 |
 | `member_optional(group_id, user_id, no_cache) -> Result<Option<GroupMemberInfo>>` | 群成员信息；成员不存在（retcode 1404 或空 data）返回 `Ok(None)` |
+| `member_optional_timeout(group_id, user_id, no_cache, timeout_ms)` | 同上，并指定本次查询超时（适合 HTTP 服务等有时限的调用） |
+| `list_timeout(no_cache, timeout_ms)` / `members_timeout(group_id, no_cache, timeout_ms)` / `kick_timeout(group_id, user_id, reject_add_request, timeout_ms)` | 指定超时的群列表、群成员列表与踢人操作 |
 | `is_admin(group_id, user_id) -> bool` | 是否为群主或管理员（查询失败返回 `false`） |
 | `kick(group_id, user_id, reject_add_request) -> Result<()>` | 踢出成员 |
 | `ban(group_id, user_id, duration) -> Result<()>` / `unban(group_id, user_id) -> Result<()>` | 禁言 / 解除禁言 |
@@ -399,4 +406,6 @@ impl Plugin for Greeter {
 | `read_json::<T>(name).await` / `write_json(name, &T).await` | 异步 JSON 读写 |
 | `remove(name).await -> Result<bool>` | 删除数据文件 |
 
-`PluginManager`：`new(bot)`、`with_hook_timeout(d)`、`with_plugin_paths(config_root, data_root)`、`register(plugin)`、`initialize(&PluginsConfig).await`、`dispatch(&EventContext).await`、`subscribe(&EventBus)`、`shutdown().await`、`enabled_names()`、`is_enabled(name)`、`plugins()`。
+`PluginManager`：`new(bot)`、`with_hook_timeout(d)`、`with_dispatch_timeout(d)`、`with_lock_timeout(d)`、`with_call_timeout(d)`、`with_queue_capacity(n)`、`with_plugin_paths(config_root, data_root)`、`register(plugin)`、`initialize(&PluginsConfig).await`、`dispatch(&EventContext).await`、`subscribe(&EventBus)`、`shutdown().await`、`enabled_names()`、`is_enabled(name)`、`plugins()`。
+
+`Plugin` trait 可覆写 `event_concurrency() -> usize` 指定同一插件事件处理的并发上限（默认 `1`，保持插件内部串行）；`PluginContext` 提供 `call_timeout: Duration` 表示默认宿主 API 调用超时。

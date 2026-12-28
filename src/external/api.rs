@@ -87,13 +87,54 @@ impl PluginApi {
         }
     }
 
+    fn request_with_timeout(&self, payload: &Value, timeout_ms: u64) -> Result<Value> {
+        let text = serde_json::to_string(payload)?;
+        let request =
+            std::ffi::CString::new(text).map_err(|_| Error::other("请求包含 NUL 字符"))?;
+        unsafe {
+            let bridge = &*self.bridge;
+            if bridge.abi_version != super::ABI_VERSION {
+                return Err(Error::other("宿主 ABI 版本不匹配"));
+            }
+            let response = (bridge.call_timeout)(bridge.context, request.as_ptr(), timeout_ms);
+            if response.is_null() {
+                return Err(Error::other("宿主调用未返回响应"));
+            }
+            let text = match std::ffi::CStr::from_ptr(response).to_str() {
+                Ok(text) => text.to_owned(),
+                Err(_) => {
+                    (bridge.free)(response);
+                    return Err(Error::other("宿主响应不是 UTF-8"));
+                }
+            };
+            (bridge.free)(response);
+            serde_json::from_str(&text).map_err(Error::from)
+        }
+    }
+
     pub fn call_response(&self, action: &str, params: Value) -> Result<ApiResponse> {
         let response = self.request(&json!({ "action": action, "params": params }))?;
         ApiResponse::parse(&response)
     }
 
+    pub fn call_response_timeout(
+        &self,
+        action: &str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> Result<ApiResponse> {
+        let response =
+            self.request_with_timeout(&json!({ "action": action, "params": params }), timeout_ms)?;
+        ApiResponse::parse(&response)
+    }
+
     pub fn call_raw(&self, action: &str, params: Value) -> Result<Value> {
         self.call_response(action, params)?.into_data()
+    }
+
+    pub fn call_raw_timeout(&self, action: &str, params: Value, timeout_ms: u64) -> Result<Value> {
+        self.call_response_timeout(action, params, timeout_ms)?
+            .into_data()
     }
 
     pub fn execute<A: ApiAction>(&self, action: A) -> Result<A::Output> {
@@ -311,6 +352,17 @@ impl DataApi {
     }
 }
 
+fn decode_optional_member(response: ApiResponse) -> Result<Option<GroupMemberInfo>> {
+    if response.retcode == 1404 {
+        return Ok(None);
+    }
+    if response.is_ok() && response.data.is_null() {
+        return Ok(None);
+    }
+    let value = response.into_data()?;
+    serde_json::from_value(value).map(Some).map_err(Error::from)
+}
+
 fn sub_api(bridge: *const HostBridge) -> PluginApi {
     unsafe { PluginApi::from_bridge(bridge) }
 }
@@ -361,14 +413,66 @@ impl GroupApi {
             "get_group_member_info",
             json!({"group_id": group_id, "user_id": user_id, "no_cache": no_cache}),
         )?;
-        if response.retcode == 1404 {
-            return Ok(None);
-        }
-        if response.is_ok() && response.data.is_null() {
-            return Ok(None);
-        }
-        let value = response.into_data()?;
-        serde_json::from_value(value).map(Some).map_err(Error::from)
+        decode_optional_member(response)
+    }
+
+    pub fn member_optional_timeout(
+        &self,
+        group_id: i64,
+        user_id: i64,
+        no_cache: bool,
+        timeout_ms: u64,
+    ) -> Result<Option<GroupMemberInfo>> {
+        let api = self.api();
+        let response = api.call_response_timeout(
+            "get_group_member_info",
+            json!({"group_id": group_id, "user_id": user_id, "no_cache": no_cache}),
+            timeout_ms,
+        )?;
+        decode_optional_member(response)
+    }
+
+    pub fn list_timeout(&self, no_cache: bool, timeout_ms: u64) -> Result<Vec<GroupInfo>> {
+        let response = self.api().call_response_timeout(
+            "get_group_list",
+            json!({"no_cache": no_cache}),
+            timeout_ms,
+        )?;
+        response.data_as()
+    }
+
+    pub fn members_timeout(
+        &self,
+        group_id: i64,
+        no_cache: bool,
+        timeout_ms: u64,
+    ) -> Result<Vec<GroupMemberInfo>> {
+        let response = self.api().call_response_timeout(
+            "get_group_member_list",
+            json!({"group_id": group_id, "no_cache": no_cache}),
+            timeout_ms,
+        )?;
+        response.data_as()
+    }
+
+    pub fn kick_timeout(
+        &self,
+        group_id: i64,
+        user_id: i64,
+        reject_add_request: bool,
+        timeout_ms: u64,
+    ) -> Result<()> {
+        let response = self.api().call_response_timeout(
+            "set_group_kick",
+            json!({
+                "group_id": group_id,
+                "user_id": user_id,
+                "reject_add_request": reject_add_request,
+            }),
+            timeout_ms,
+        )?;
+        let _ = response.into_data()?;
+        Ok(())
     }
 
     pub fn is_admin(&self, group_id: i64, user_id: i64) -> bool {

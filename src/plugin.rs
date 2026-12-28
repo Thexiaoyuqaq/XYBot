@@ -1,13 +1,17 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant;
+use tokio_util::task::TaskTracker;
 
 use crate::bot::Bot;
 use crate::config::PluginsConfig;
@@ -40,6 +44,7 @@ pub struct PluginContext {
     pub config: ConfigApi,
     pub data: DataApi,
     pub plugin_count: usize,
+    pub call_timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -251,10 +256,16 @@ pub trait Plugin: Send + Sync {
     async fn on_unload(&self, _ctx: &PluginContext) -> anyhow::Result<()> {
         Ok(())
     }
+
+    fn event_concurrency(&self) -> usize {
+        1
+    }
+
+    fn set_lock_timeout(&self, _timeout: Duration) {}
 }
 
 struct Slot {
-    plugin: Box<dyn Plugin>,
+    shared: Arc<dyn Plugin>,
     info: PluginInfo,
     settings: Option<toml::Value>,
     enabled: bool,
@@ -263,13 +274,29 @@ struct Slot {
     data_dir: PathBuf,
 }
 
+struct QueuedEvent {
+    raw: Arc<Value>,
+    deadline: Instant,
+}
+
+struct PluginWorker {
+    sender: mpsc::Sender<QueuedEvent>,
+    handle: tokio::task::JoinHandle<()>,
+    tracker: TaskTracker,
+}
+
 pub struct PluginManager {
     bot: Bot,
     state: Arc<StateMap>,
     hook_timeout: Duration,
+    dispatch_timeout: Duration,
+    lock_timeout: Duration,
+    call_timeout: Duration,
+    queue_capacity: usize,
     config_root: PathBuf,
     data_root: PathBuf,
     slots: Vec<Slot>,
+    workers: Mutex<Vec<Option<PluginWorker>>>,
 }
 
 impl PluginManager {
@@ -278,14 +305,39 @@ impl PluginManager {
             bot,
             state: Arc::new(StateMap::default()),
             hook_timeout: Duration::from_secs(10),
+            dispatch_timeout: Duration::from_secs(25),
+            lock_timeout: Duration::from_secs(2),
+            call_timeout: Duration::from_secs(8),
+            queue_capacity: 64,
             config_root: PathBuf::from("config"),
             data_root: PathBuf::from("data"),
             slots: Vec::new(),
+            workers: Mutex::new(Vec::new()),
         }
     }
 
     pub fn with_hook_timeout(mut self, timeout: Duration) -> Self {
         self.hook_timeout = timeout;
+        self
+    }
+
+    pub fn with_dispatch_timeout(mut self, timeout: Duration) -> Self {
+        self.dispatch_timeout = timeout;
+        self
+    }
+
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
+    }
+
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = timeout;
+        self
+    }
+
+    pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
+        self.queue_capacity = capacity.max(1);
         self
     }
 
@@ -304,9 +356,11 @@ impl PluginManager {
     }
 
     pub fn register(&mut self, plugin: Box<dyn Plugin>) {
-        let info = plugin.info();
+        plugin.set_lock_timeout(self.lock_timeout);
+        let shared: Arc<dyn Plugin> = Arc::from(plugin);
+        let info = shared.info();
         self.slots.push(Slot {
-            plugin,
+            shared,
             info,
             settings: None,
             enabled: false,
@@ -328,6 +382,7 @@ impl PluginManager {
                 dir: slot.data_dir.clone(),
             },
             plugin_count: self.slots.iter().filter(|slot| slot.enabled).count(),
+            call_timeout: self.call_timeout,
         }
     }
 
@@ -383,7 +438,7 @@ impl PluginManager {
             }
 
             let ctx = self.context_for(&self.slots[index]);
-            let plugin = &self.slots[index].plugin;
+            let plugin = Arc::clone(&self.slots[index].shared);
 
             if let Err(error) = self.run_hook(&name, "on_load", plugin.on_load(&ctx)).await {
                 tracing::error!(%name, %error, "插件 on_load 失败，保持禁用");
@@ -404,6 +459,89 @@ impl PluginManager {
                 "插件已启用"
             );
         }
+        let mut workers = Vec::with_capacity(self.slots.len());
+        for index in 0..self.slots.len() {
+            if self.slots[index].enabled {
+                workers.push(Some(self.spawn_worker(index)));
+            } else {
+                workers.push(None);
+            }
+        }
+        if let Ok(mut guard) = self.workers.lock() {
+            *guard = workers;
+        }
+    }
+
+    fn spawn_worker(&self, index: usize) -> PluginWorker {
+        let slot = &self.slots[index];
+        let (sender, mut receiver) = mpsc::channel::<QueuedEvent>(self.queue_capacity);
+        let tracker = TaskTracker::new();
+        let tracker_loop = tracker.clone();
+        let semaphore = Arc::new(Semaphore::new(slot.shared.event_concurrency().max(1)));
+        let bot = self.bot.clone();
+        let state = Arc::clone(&self.state);
+        let plugin = Arc::clone(&slot.shared);
+        let name = slot.info.name.clone();
+        let settings = slot.settings.clone();
+        let config_path = slot.config_path.clone();
+        let data_dir = slot.data_dir.clone();
+        let hook_timeout = self.hook_timeout;
+        let call_timeout = self.call_timeout;
+        let plugin_count = self.slots.iter().filter(|slot| slot.enabled).count();
+        let handle = tokio::spawn(async move {
+            while let Some(queued) = receiver.recv().await {
+                let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
+                    break;
+                };
+                let remaining = queued.deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    tracing::warn!(%name, "插件事件已超过分发预算，已跳过");
+                    continue;
+                }
+                let envelope = match crate::event::EventEnvelope::from_value((*queued.raw).clone())
+                {
+                    Ok(envelope) => Arc::new(envelope),
+                    Err(error) => {
+                        tracing::warn!(%name, %error, "插件事件解析失败");
+                        continue;
+                    }
+                };
+                let event_ctx = EventContext::new(bot.clone(), envelope);
+                let ctx = PluginContext {
+                    bot: bot.clone(),
+                    state: Arc::clone(&state),
+                    config: ConfigApi {
+                        settings: settings.clone(),
+                        path: config_path.clone(),
+                    },
+                    data: DataApi {
+                        dir: data_dir.clone(),
+                    },
+                    plugin_count,
+                    call_timeout,
+                };
+                let plugin = Arc::clone(&plugin);
+                let name = name.clone();
+                let timeout = hook_timeout.min(remaining);
+                tracker_loop.spawn(async move {
+                    let _permit = permit;
+                    match tokio::time::timeout(timeout, plugin.on_event(&ctx, &event_ctx)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::error!(%name, %error, "插件处理事件失败"),
+                        Err(_) => tracing::error!(
+                            %name,
+                            timeout_ms = timeout.as_millis() as u64,
+                            "插件处理事件超时"
+                        ),
+                    }
+                });
+            }
+        });
+        PluginWorker {
+            sender,
+            handle,
+            tracker,
+        }
     }
 
     async fn run_hook<F>(&self, name: &str, hook: &str, future: F) -> anyhow::Result<()>
@@ -422,20 +560,58 @@ impl PluginManager {
     }
 
     pub async fn dispatch(&self, event_ctx: &EventContext) {
+        let deadline = Instant::now() + self.dispatch_timeout;
+        let raw = Arc::new((*event_ctx.raw()).clone());
+        let mut has_workers = false;
+        if let Ok(mut guard) = self.workers.lock() {
+            for (index, worker) in guard.iter_mut().enumerate() {
+                let Some(worker) = worker.as_mut() else {
+                    continue;
+                };
+                if !self.slots[index].enabled {
+                    continue;
+                }
+                has_workers = true;
+                let queued = QueuedEvent {
+                    raw: Arc::clone(&raw),
+                    deadline,
+                };
+                if let Err(error) = worker.sender.try_send(queued) {
+                    match error {
+                        mpsc::error::TrySendError::Full(_) => tracing::warn!(
+                            name = %self.slots[index].info.name,
+                            queue_capacity = self.queue_capacity,
+                            "插件事件队列已满，已丢弃该事件"
+                        ),
+                        mpsc::error::TrySendError::Closed(_) => tracing::warn!(
+                            name = %self.slots[index].info.name,
+                            "插件事件队列已关闭"
+                        ),
+                    }
+                }
+            }
+        }
+        if has_workers {
+            return;
+        }
         for slot in &self.slots {
             if !slot.enabled {
                 continue;
             }
             let ctx = self.context_for(slot);
             let name = slot.info.name.clone();
-            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_event(&ctx, event_ctx))
-                .await
-            {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                tracing::warn!(%name, "插件事件已超过分发预算，已跳过");
+                continue;
+            }
+            let timeout = self.hook_timeout.min(remaining);
+            match tokio::time::timeout(timeout, slot.shared.on_event(&ctx, event_ctx)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::error!(%name, %error, "插件处理事件失败"),
                 Err(_) => tracing::error!(
                     %name,
-                    timeout_ms = self.hook_timeout.as_millis() as u64,
+                    timeout_ms = timeout.as_millis() as u64,
                     "插件处理事件超时"
                 ),
             }
@@ -453,14 +629,52 @@ impl PluginManager {
         });
     }
 
+    async fn drain_workers(&self) {
+        let workers: Vec<(usize, PluginWorker)> = {
+            let Ok(mut guard) = self.workers.lock() else {
+                return;
+            };
+            guard
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(index, slot)| slot.take().map(|worker| (index, worker)))
+                .collect()
+        };
+        let deadline = Instant::now() + self.dispatch_timeout.max(Duration::from_millis(1));
+        let mut handles = Vec::new();
+        for (index, worker) in workers {
+            drop(worker.sender);
+            worker.tracker.close();
+            handles.push((index, worker.handle, worker.tracker));
+        }
+        for (index, handle, tracker) in handles {
+            let name = self.slots[index].info.name.clone();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if tokio::time::timeout(remaining.max(Duration::from_millis(1)), handle)
+                .await
+                .is_err()
+            {
+                tracing::warn!(%name, "插件事件消费者未在关停宽限期内排空");
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if tokio::time::timeout(remaining.max(Duration::from_millis(1)), tracker.wait())
+                .await
+                .is_err()
+            {
+                tracing::warn!(%name, "插件事件任务未在关停宽限期内完成");
+            }
+        }
+    }
+
     pub async fn shutdown(&self) {
+        self.drain_workers().await;
         for slot in &self.slots {
             if !slot.enabled {
                 continue;
             }
             let ctx = self.context_for(slot);
             let name = slot.info.name.clone();
-            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_disable(&ctx)).await {
+            match tokio::time::timeout(self.hook_timeout, slot.shared.on_disable(&ctx)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!(%name, %error, "插件 on_disable 失败"),
                 Err(_) => tracing::warn!(%name, "插件 on_disable 超时"),
@@ -469,7 +683,7 @@ impl PluginManager {
         for slot in &self.slots {
             let ctx = self.context_for(slot);
             let name = slot.info.name.clone();
-            match tokio::time::timeout(self.hook_timeout, slot.plugin.on_unload(&ctx)).await {
+            match tokio::time::timeout(self.hook_timeout, slot.shared.on_unload(&ctx)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!(%name, %error, "插件 on_unload 失败"),
                 Err(_) => tracing::warn!(%name, "插件 on_unload 超时"),
@@ -638,6 +852,127 @@ mod tests {
         assert!(seen_count.lock().unwrap().is_none());
         assert!(!config_root.join("dir-test").join("config.toml").exists());
         assert!(!data_root.join("dir-test").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct BlockingPlugin {
+        name: &'static str,
+        delay: Duration,
+        seen: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    struct RecordingPlugin {
+        seen: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Plugin for RecordingPlugin {
+        fn info(&self) -> PluginInfo {
+            PluginInfo {
+                name: "recording".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                priority: 200,
+            }
+        }
+
+        async fn on_event(
+            &self,
+            _ctx: &PluginContext,
+            _event: &EventContext,
+        ) -> anyhow::Result<()> {
+            self.seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl Plugin for BlockingPlugin {
+        fn info(&self) -> PluginInfo {
+            PluginInfo {
+                name: self.name.into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                priority: 10,
+            }
+        }
+
+        async fn on_event(
+            &self,
+            _ctx: &PluginContext,
+            _event: &EventContext,
+        ) -> anyhow::Result<()> {
+            tokio::time::sleep(self.delay).await;
+            self.seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    async fn test_event() -> EventContext {
+        let envelope = crate::event::EventEnvelope::from_value(serde_json::json!({
+            "time": 1,
+            "self_id": 1,
+            "post_type": "message",
+            "message_type": "group",
+            "sub_type": "normal",
+            "message_id": 1,
+            "group_id": 2,
+            "user_id": 3,
+            "message": [{"type": "text", "data": {"text": "hi"}}],
+            "raw_message": "hi",
+            "sender": {"user_id": 3, "nickname": "n"}
+        }))
+        .unwrap();
+        let bot = test_bot().await;
+        EventContext::new(bot, std::sync::Arc::new(envelope))
+    }
+
+    #[tokio::test]
+    async fn slow_plugin_queue_does_not_block_other_plugins() {
+        let root = std::env::temp_dir().join(format!("xybot-plugin-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config_root = root.join("config");
+        let data_root = root.join("data");
+        let bot = test_bot().await;
+        let mut manager = PluginManager::new(bot)
+            .with_plugin_paths(&config_root, &data_root)
+            .with_hook_timeout(Duration::from_secs(2))
+            .with_dispatch_timeout(Duration::from_secs(2))
+            .with_queue_capacity(4);
+        let slow_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fast_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        manager.register(Box::new(BlockingPlugin {
+            name: "slow",
+            delay: Duration::from_millis(600),
+            seen: Arc::clone(&slow_seen),
+        }));
+        manager.register(Box::new(RecordingPlugin {
+            seen: Arc::clone(&fast_seen),
+        }));
+        let cfg = PluginsConfig::default();
+        manager.initialize(&cfg).await;
+        let event = test_event().await;
+        let started = std::time::Instant::now();
+        manager.dispatch(&event).await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "dispatch 不应等待插件: {elapsed:?}"
+        );
+        manager.dispatch(&event).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            fast_seen.load(Ordering::SeqCst) >= 1,
+            "快速插件应已收到事件，不被慢插件阻塞"
+        );
+        assert_eq!(
+            slow_seen.load(Ordering::SeqCst),
+            0,
+            "慢插件此时仍应在处理第一个事件"
+        );
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(slow_seen.load(Ordering::SeqCst) >= 1);
+        manager.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 

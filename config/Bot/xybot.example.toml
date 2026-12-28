@@ -45,3 +45,7 @@ enable_all = true
 enabled = []
 disabled = []
 hook_timeout_ms = 10000
+dispatch_timeout_ms = 25000
+lock_timeout_ms = 2000
+call_timeout_ms = 8000
+queue_capacity = 64

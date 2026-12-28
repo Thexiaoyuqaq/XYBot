@@ -133,7 +133,11 @@ hook_timeout_ms = 10000
 | `enable_all` | 布尔 | `true` | 为 `true` 时启用除 `disabled` 外的全部插件；为 `false` 时仅启用 `enabled` 中的插件 |
 | `enabled` | 字符串数组 | `[]` | 显式启用的插件名 |
 | `disabled` | 字符串数组 | `[]` | 显式禁用的插件名（优先级高于 `enabled` 与 `enable_all`） |
-| `hook_timeout_ms` | 整数 | `10000` | 每个插件钩子（含 `on_event`）的超时 |
+| `hook_timeout_ms` | 整数 | `10000` | 每个插件钩子（含单次 `on_event`）的超时 |
+| `dispatch_timeout_ms` | 整数 | `25000` | 单次事件分发的总时间预算；超过预算后尚未开始执行的事件任务会被跳过 |
+| `lock_timeout_ms` | 整数 | `2000` | 宿主等待外部插件串行锁的超时，避免被阻塞的旧调用长期占锁 |
+| `call_timeout_ms` | 整数 | `8000` | 插件调用宿主 OneBot API 的默认超时（可被单次调用更小的超时覆盖） |
+| `queue_capacity` | 整数 | `64` | 每个插件事件队列容量（1～65536）；队列已满时丢弃新事件并记录 WARN |
 | `settings` | 表 | `{}` | 按插件名分组的覆盖配置：`[plugins.settings.<插件名>]`，覆盖该插件 `config.toml` 中的同名键 |
 
 ## 校验规则
@@ -145,7 +149,7 @@ hook_timeout_ms = 10000
 - `reconnect.initial_delay_ms > 0` 且 `initial_delay_ms <= max_delay_ms`
 - `connection.max_message_bytes` 在 1 KiB 到 1 GiB 之间
 - `api.max_concurrent`、`events.queue_capacity`、`events.max_concurrent`、`events.max_frame_bytes` 在允许范围内
-- `connection.connect_timeout_ms`、`connection.write_timeout_ms`、`api.timeout_ms`、`events.handler_timeout_ms`、`plugins.hook_timeout_ms` 必须大于 0
+- `connection.connect_timeout_ms`、`connection.write_timeout_ms`、`api.timeout_ms`、`events.handler_timeout_ms`、`plugins.hook_timeout_ms`、`plugins.dispatch_timeout_ms`、`plugins.lock_timeout_ms`、`plugins.call_timeout_ms` 必须大于 0；`plugins.queue_capacity` 必须在 1～65536 之间
 
 ## 配置文件的写入
 
