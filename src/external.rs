@@ -301,16 +301,17 @@ unsafe fn call_host(
         let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
         let action = Action::new(action_name, params);
         let response = match timeout {
-            Some(timeout) => match host.handle.block_on(tokio::time::timeout(
-                timeout,
-                host.api.call_response(action),
-            )) {
-                Ok(result) => result,
-                Err(_) => Err(Error::ApiTimeout(format!(
-                    "{}ms 调用预算耗尽",
-                    timeout.as_millis()
-                ))),
-            },
+            Some(timeout) => {
+                match host.handle.block_on(async move {
+                    tokio::time::timeout(timeout, host.api.call_response(action)).await
+                }) {
+                    Ok(result) => result,
+                    Err(_) => Err(Error::ApiTimeout(format!(
+                        "{}ms 调用预算耗尽",
+                        timeout.as_millis()
+                    ))),
+                }
+            }
             None => host.handle.block_on(host.api.call_response(action)),
         };
         Ok(match response {
