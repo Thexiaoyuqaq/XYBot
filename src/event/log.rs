@@ -117,7 +117,13 @@ pub(crate) fn format_envelope(envelope: &EventEnvelope, names: &EventNames) -> S
                 line.push_str(&format!("（{sub_type}）"));
             }
             let operator_label = match event.change {
-                MemberChange::Joined => "管理员",
+                MemberChange::Joined => {
+                    if sub_type.eq_ignore_ascii_case("invite") {
+                        "邀请人"
+                    } else {
+                        "管理员"
+                    }
+                }
                 MemberChange::Left => "操作者",
             };
             let skip_operator = event.change == MemberChange::Left
@@ -735,7 +741,7 @@ mod tests {
         }));
         assert_eq!(
             format_envelope(&invited, &names),
-            "[群聊][事件] 测试群(100) 成员 小明(200) 加入群聊（invite） 管理员: 群管(201)"
+            "[群聊][事件] 测试群(100) 成员 小明(200) 加入群聊（invite） 邀请人: 群管(201)"
         );
     }
 
